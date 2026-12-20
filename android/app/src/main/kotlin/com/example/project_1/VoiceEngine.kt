@@ -1,11 +1,15 @@
 package com.example.project_1
 
 import android.content.Context
+import android.os.Process
 import android.util.Log
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.thread
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sqrt
 
@@ -16,9 +20,15 @@ import kotlin.math.sqrt
  * [emit] có thể được gọi từ luồng bất kỳ.
  */
 class VoiceEngine(private val context: Context, private val emit: (Map<String, Any?>) -> Unit) {
-    private enum class State { IDLE, ENROLLING, RECORDING, PROCESSING }
+    private enum class State { IDLE, ENROLLING, RECORDING, DEMO, PROCESSING }
 
-    private val worker = Executors.newSingleThreadExecutor()
+    // ONNX Runtime tạo luồng con từ luồng này, nên chúng cũng được ưu tiên như luồng âm thanh.
+    private val worker = Executors.newSingleThreadExecutor { task ->
+        Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+            task.run()
+        }, "separator")
+    }
     private val store = ModelStore(context)
     private val encoder = SpeakerEncoder(store)
     private val embeddingFile = File(context.noBackupFilesDir, "my_voice.bin")
@@ -32,6 +42,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
     private var enrollment = Samples()
     private var queue = LinkedBlockingQueue<FloatArray>()
 
+    @Volatile private var demoCancelled = false
     @Volatile private var original = FloatArray(0)
     @Volatile private var separated = FloatArray(0)
 
@@ -79,6 +90,9 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         recorder = null
     }
 
+    /** Nạp sẵn model để lần thu đầu tiên không phải chờ. */
+    fun prepare(model: String) = submit { store.session("separator_$model.onnx") }
+
     fun startEnroll() {
         check(state == State.IDLE) { "Đang bận" }
         player.stop()
@@ -119,16 +133,26 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         return FloatArray(SpeakerEncoder.DIM) { bytes.getFloat() }
     }
 
-    /** Thu đoạn thử; model tách ngay trong lúc thu. */
-    fun startTake(model: String) {
+    /** Thu đoạn thử; model tách ngay trong lúc thu, và phát ra tai nghe nếu [listen]. */
+    fun startTake(model: String, listen: Boolean) {
         check(state == State.IDLE) { "Đang bận" }
         player.stop()
         val embedding = loadEmbedding()
         val blocks = LinkedBlockingQueue<FloatArray>()
         queue = blocks
-        startRecorder(blocks::put)
+        val captured = AtomicLong()
+        val monitor = if (listen && LivePlayer.hasHeadphones(context)) LivePlayer(true) else null
+        try {
+            startRecorder { block ->
+                captured.addAndGet(block.size.toLong())
+                blocks.put(block)
+            }
+        } catch (e: Exception) {
+            monitor?.stop()
+            throw e
+        }
         setState(State.RECORDING)
-        submit { separate(blocks, embedding, model, reference = null) }
+        submit { separate(blocks, captured, monitor, embedding, model, reference = null) }
     }
 
     fun finishTake() {
@@ -138,11 +162,15 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         queue.put(END)
     }
 
-    /** Thử với âm thanh dựng sẵn: có bản gốc sạch nên chấm điểm được chính xác. */
-    fun runDemo(model: String) {
+    /**
+     * Thử với âm thanh dựng sẵn, đưa vào đúng tốc độ thật như đang thu bằng micro.
+     * Có bản gốc sạch nên chấm điểm được chính xác.
+     */
+    fun runDemo(model: String, listen: Boolean) {
         check(state == State.IDLE) { "Đang bận" }
         player.stop()
-        setState(State.PROCESSING)
+        demoCancelled = false
+        setState(State.DEMO)
         submit {
             fun asset(name: String) = readWav(context.assets.open("demo/$name.wav"))
             val target = asset("target")
@@ -152,16 +180,29 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             }
             val embedding = encoder.embed(AudioMath.keepVoiced(asset("enroll")))
             val blocks = LinkedBlockingQueue<FloatArray>()
-            for (start in mixture.indices step 800) {
-                blocks.put(mixture.copyOfRange(start, minOf(start + 800, mixture.size)))
+            store.session("separator_$model.onnx")
+            val captured = AtomicLong()
+            val monitor = if (listen) LivePlayer(false) else null
+                thread(name = "demo-source") {
+                val started = System.nanoTime()
+                for (start in mixture.indices step DEMO_BLOCK) {
+                    if (demoCancelled) break
+                    val end = minOf(start + DEMO_BLOCK, mixture.size)
+                    val due = started + end * 1_000_000_000L / SAMPLE_RATE
+                    Thread.sleep(max(0L, (due - System.nanoTime()) / 1_000_000))
+                    captured.addAndGet((end - start).toLong())
+                    blocks.put(mixture.copyOfRange(start, end))
+                }
+                blocks.put(END)
             }
-            blocks.put(END)
-            separate(blocks, embedding, model, reference = target)
+            separate(blocks, captured, monitor, embedding, model, reference = target)
         }
     }
 
     private fun separate(
         blocks: LinkedBlockingQueue<FloatArray>,
+        captured: AtomicLong,
+        monitor: LivePlayer?,
         embedding: FloatArray,
         model: String,
         reference: FloatArray?,
@@ -170,14 +211,40 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         val input = Samples()
         val output = Samples()
         var busyNanos = 0L
-        while (true) {
-            val block = blocks.take()
-            val started = System.nanoTime()
-            output.add(if (block === END) separator.finish() else separator.push(block))
-            busyNanos += System.nanoTime() - started
-            if (block === END) break
-            input.add(block)
+        var done = 0L
+        var waiting = FloatArray(0) // đầu vào chưa có đầu ra tương ứng
+        val delays = ArrayList<Int>()
+        try {
+            while (true) {
+                val block = blocks.take()
+                val started = System.nanoTime()
+                val voice = if (block === END) separator.finish() else separator.push(block)
+                busyNanos += System.nanoTime() - started
+                output.add(voice)
+                if (block === END) break
+                input.add(block)
+                waiting += block
+                if (voice.isEmpty()) continue
+                done += voice.size
+                monitor?.play(voice, done)
+                val reached = monitor?.heard?.takeIf { it > 0 } ?: done
+                val delay = ((captured.get() - reached) * 1000 / SAMPLE_RATE).toInt()
+                delays.add(delay)
+                emit(
+                    mapOf(
+                        "type" to "live",
+                        "original" to peaks(waiting, voice.size),
+                        "separated" to peaks(voice, voice.size),
+                        "delayMs" to delay,
+                        "audible" to (monitor?.audible ?: false),
+                    ),
+                )
+                waiting = waiting.copyOfRange(voice.size, waiting.size)
+            }
+        } finally {
+            monitor?.stop()
         }
+        if (state != State.PROCESSING) setState(State.PROCESSING)
         val mix = input.join()
         val voice = output.join()
         original = mix
@@ -195,6 +262,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             "seconds" to seconds,
             "rtf" to busyNanos / 1e9 / max(seconds, 0.001),
             "latencyMs" to StreamingSeparator.LATENCY_MS,
+            "liveDelayMs" to delays.sorted().getOrNull(delays.size * 95 / 100),
             "similarityBefore" to similarity(mix),
             "similarityAfter" to similarity(voice),
             "sdrBefore" to reference?.let { AudioMath.siSdr(mix, it) },
@@ -205,6 +273,12 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         Log.i(TAG, result.filterKeys { !it.endsWith("Wave") }.toString())
         emit(result)
         setState(State.IDLE)
+    }
+
+    private fun peaks(x: FloatArray, size: Int) = DoubleArray((size + LIVE_STEP - 1) / LIVE_STEP) { p ->
+        var peak = 0f
+        for (i in p * LIVE_STEP until minOf((p + 1) * LIVE_STEP, size)) peak = max(peak, abs(x[i]))
+        peak.toDouble()
     }
 
     fun play(useSeparated: Boolean) {
@@ -221,6 +295,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         emit(mapOf("type" to "playbackDone"))
         when (state) {
             State.RECORDING -> finishTake()
+            State.DEMO -> demoCancelled = true
             State.ENROLLING -> {
                 stopRecorder()
                 setState(State.IDLE)
@@ -259,6 +334,8 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         const val TAG = "VoiceEngine"
         const val MIN_VOICE_SECONDS = 3
         const val WAVE_POINTS = 160
+        const val LIVE_STEP = 512 // 32 ms mỗi vạch sóng
+        const val DEMO_BLOCK = 800
         val END = FloatArray(0)
     }
 }

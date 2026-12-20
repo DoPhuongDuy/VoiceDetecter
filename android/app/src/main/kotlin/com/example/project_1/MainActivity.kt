@@ -47,14 +47,16 @@ class MainActivity : FlutterActivity() {
 
     private fun handle(voice: VoiceEngine, call: MethodCall, result: MethodChannel.Result) {
         fun model() = call.argument<String>("model") ?: "int8"
+        fun listen() = call.argument<Boolean>("listen") ?: false
         when (call.method) {
             "isEnrolled" -> return result.success(voice.isEnrolled)
+            "prepare" -> voice.prepare(model())
             "startEnroll" -> voice.startEnroll()
             "finishEnroll" -> voice.finishEnroll()
             "forgetVoice" -> voice.forgetVoice()
-            "startTake" -> voice.startTake(model())
+            "startTake" -> voice.startTake(model(), listen())
             "finishTake" -> voice.finishTake()
-            "runDemo" -> voice.runDemo(model())
+            "runDemo" -> voice.runDemo(model(), listen())
             "play" -> voice.play(call.argument<Boolean>("separated") ?: true)
             "stopPlayback" -> voice.stopPlayback()
             else -> return result.notImplemented()

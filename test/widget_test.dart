@@ -88,6 +88,29 @@ void main() {
     expect(plays.map((c) => (c.arguments as Map)['separated']), [true, false]);
   });
 
+  testWidgets('hiện sóng âm và độ trễ trong lúc tách trực tiếp', (tester) async {
+    await start(tester, enrolled: true);
+    await tester.tap(find.text('Bắt đầu thu'));
+    await tester.pumpAndSettle();
+    final take = calls.singleWhere((c) => c.method == 'startTake');
+    expect((take.arguments as Map)['listen'], isTrue);
+
+    sink.success({'type': 'state', 'value': 'recording', 'enrolled': true});
+    sink.success({
+      'type': 'live',
+      'original': [0.5, 0.5],
+      'separated': [0.2, 0.2],
+      'delayMs': 230,
+      'audible': true,
+    });
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Đã tách, trực tiếp'), findsOneWidget);
+    expect(find.text('Trễ 230 ms, đang phát trực tiếp'), findsOneWidget);
+    sink.success({'type': 'state', 'value': 'idle', 'enrolled': true});
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('bản tách gần như im lặng thì không hiện phần trăm', (tester) async {
     await start(tester, enrolled: true);
     sink.success(result(after: null));

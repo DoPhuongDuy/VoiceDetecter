@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-enum EngineState { idle, enrolling, recording, processing }
+enum EngineState { idle, enrolling, recording, demo, processing }
 
 enum SeparatorModel { int8, fp32 }
 
@@ -12,6 +12,7 @@ class SeparationResult {
     : seconds = m['seconds']! as double,
       realTimeFactor = m['rtf']! as double,
       latencyMs = m['latencyMs']! as int,
+      liveDelayMs = m['liveDelayMs'] as int?,
       similarityBefore = m['similarityBefore'] as double?,
       similarityAfter = m['similarityAfter'] as double?,
       sdrBefore = m['sdrBefore'] as double?,
@@ -25,6 +26,9 @@ class SeparationResult {
   final double realTimeFactor;
   final int latencyMs;
 
+  /// 95% thời gian chạy trực tiếp, tiếng ra không trễ hơn mức này.
+  final int? liveDelayMs;
+
   /// Độ giống với giọng đã đăng ký; null khi đoạn đó gần như không có tiếng.
   final double? similarityBefore;
   final double? similarityAfter;
@@ -34,6 +38,28 @@ class SeparationResult {
   final double? sdrAfter;
   final List<double> originalWave;
   final List<double> separatedWave;
+}
+
+/// Sóng âm của vài giây gần nhất trong lúc đang tách trực tiếp.
+class LiveView {
+  static const points = 160;
+
+  List<double> original = List.filled(points, 0);
+  List<double> separated = List.filled(points, 0);
+  int? delayMs;
+  bool audible = false;
+
+  static List<double> _scroll(List<double> old, List<double> added) {
+    final all = [...old, ...added];
+    return all.sublist(all.length - points);
+  }
+
+  void add(Map<Object?, Object?> e) {
+    original = _scroll(original, (e['original']! as List).cast<double>());
+    separated = _scroll(separated, (e['separated']! as List).cast<double>());
+    delayMs = e['delayMs']! as int;
+    audible = e['audible']! as bool;
+  }
 }
 
 /// Cầu nối tới phần Kotlin và trạng thái cho giao diện.
@@ -58,6 +84,8 @@ class VoiceEngine extends ChangeNotifier {
   double level = 0;
   int elapsed = 0;
   bool playing = false;
+  bool listenLive = true;
+  LiveView live = LiveView();
   bool listeningToSeparated = true;
   double position = 0;
   SeparationResult? result;
@@ -68,6 +96,7 @@ class VoiceEngine extends ChangeNotifier {
   Future<void> _loadEnrollment() async {
     enrolled = await _channel.invokeMethod<bool>('isEnrolled') ?? false;
     notifyListeners();
+    await _call('prepare', {'model': model.name});
   }
 
   void _setError(String? message) {
@@ -79,10 +108,14 @@ class VoiceEngine extends ChangeNotifier {
     final e = event! as Map<Object?, Object?>;
     switch (e['type']) {
       case 'state':
-        state = EngineState.values.byName(e['value']! as String);
+        final next = EngineState.values.byName(e['value']! as String);
+        if (next == EngineState.recording || next == EngineState.demo) live = LiveView();
+        state = next;
         enrolled = e['enrolled']! as bool;
         level = 0;
         _restartTicker();
+      case 'live':
+        live.add(e);
       case 'level':
         level = e['value']! as double;
       case 'position':
@@ -149,17 +182,25 @@ class VoiceEngine extends ChangeNotifier {
 
   Future<void> forgetVoice() => _call('forgetVoice');
 
-  Future<void> startTake() => _withMicrophone(() => _call('startTake', {'model': model.name}));
+  Future<void> startTake() => _withMicrophone(
+    () => _call('startTake', {'model': model.name, 'listen': listenLive}),
+  );
 
   Future<void> finishTake() => _call('finishTake');
 
   Future<void> runDemo() {
     _markStopped();
-    return _call('runDemo', {'model': model.name});
+    return _call('runDemo', {'model': model.name, 'listen': listenLive});
   }
 
   void selectModel(SeparatorModel value) {
     model = value;
+    notifyListeners();
+    unawaited(_call('prepare', {'model': value.name}));
+  }
+
+  void setListenLive({required bool value}) {
+    listenLive = value;
     notifyListeners();
   }
 

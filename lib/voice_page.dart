@@ -158,6 +158,7 @@ class _TakeSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final recording = engine.state == EngineState.recording;
+    final demo = engine.state == EngineState.demo;
     final processing = engine.state == EngineState.processing;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -174,10 +175,19 @@ class _TakeSection extends StatelessWidget {
           selected: {engine.model},
           onSelectionChanged: engine.busy ? null : (s) => engine.selectModel(s.single),
         ),
-        const SizedBox(height: 16),
-        if (recording) ...[
-          _LevelMeter(level: engine.level, label: 'Đang thu và tách, ${engine.elapsed} giây'),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Nghe trực tiếp'),
+          subtitle: const Text('Khi thu bằng micro, cần đeo tai nghe để tiếng không dội lại.'),
+          value: engine.listenLive,
+          onChanged: engine.busy ? null : (v) => engine.setListenLive(value: v),
+        ),
+        const SizedBox(height: 8),
+        if (recording || demo) ...[
+          _LiveSection(engine, title: demo ? 'Đang chạy mẫu' : 'Đang thu, ${engine.elapsed} giây'),
           const SizedBox(height: 12),
+        ],
+        if (recording) ...[
           FilledButton.icon(
             onPressed: engine.finishTake,
             icon: const Icon(Icons.stop),
@@ -187,7 +197,7 @@ class _TakeSection extends StatelessWidget {
           const LinearProgressIndicator(),
           const SizedBox(height: 12),
           const Text('Đang xử lý…', textAlign: TextAlign.center),
-        ] else ...[
+        ] else if (!demo) ...[
           FilledButton.icon(
             onPressed: engine.enrolled && !engine.busy ? engine.startTake : null,
             icon: const Icon(Icons.fiber_manual_record),
@@ -199,6 +209,46 @@ class _TakeSection extends StatelessWidget {
             child: const Text('Chạy với mẫu hai người nói có sẵn'),
           ),
         ],
+      ],
+    );
+  }
+}
+
+/// Bản gốc và bản đã tách, chạy ngay trong lúc thu.
+class _LiveSection extends StatelessWidget {
+  const _LiveSection(this.engine, {required this.title});
+
+  final VoiceEngine engine;
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final live = engine.live;
+    final delay = live.delayMs;
+    final peak = [...live.original, ...live.separated].fold(0.02, math.max);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(title),
+        const SizedBox(height: 8),
+        for (final separated in [false, true]) ...[
+          _Waveform(
+            label: separated ? 'Đã tách, trực tiếp' : 'Micro nghe thấy',
+            samples: separated ? live.separated : live.original,
+            peak: peak,
+            position: 0,
+            active: separated,
+            color: separated ? colors.primary : colors.outline,
+          ),
+          const SizedBox(height: 8),
+        ],
+        Text(
+          [
+            if (delay != null) 'Trễ $delay ms',
+            if (live.audible) 'đang phát trực tiếp' else 'không phát ra tiếng',
+          ].join(', '),
+        ),
       ],
     );
   }
@@ -274,6 +324,7 @@ class _ResultSection extends StatelessWidget {
               : 'Chậm hơn thời gian thực ${result.realTimeFactor.toStringAsFixed(1)} lần',
         ),
         _Metric('Độ trễ của thuật toán', '${result.latencyMs} ms'),
+        if (result.liveDelayMs case final delay?) _Metric('Độ trễ khi chạy trực tiếp', '$delay ms'),
       ],
     );
   }
@@ -337,7 +388,7 @@ class _Waveform extends StatelessWidget {
     required this.position,
     required this.active,
     required this.color,
-    required this.onTap,
+    this.onTap,
   });
 
   final String label;
@@ -346,13 +397,13 @@ class _Waveform extends StatelessWidget {
   final double position;
   final bool active;
   final Color color;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return Semantics(
-      button: true,
+      button: onTap != null,
       selected: active,
       label: 'Dạng sóng $label',
       child: InkWell(
