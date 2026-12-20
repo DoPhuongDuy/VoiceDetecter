@@ -1,0 +1,97 @@
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'package:project_1/voice_app.dart';
+
+const _method = MethodChannel('voice_extractor');
+const _events = EventChannel('voice_extractor/events');
+
+void main() {
+  late MockStreamHandlerEventSink sink;
+  late List<MethodCall> calls;
+
+  Future<void> start(WidgetTester tester, {bool enrolled = false, bool microphone = true}) async {
+    tester.view.physicalSize = const Size(1080, 4000);
+    addTearDown(tester.view.reset);
+    calls = [];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(_method, (call) async {
+      calls.add(call);
+      return switch (call.method) {
+        'isEnrolled' => enrolled,
+        'requestMicrophone' => microphone,
+        _ => null,
+      };
+    });
+    messenger.setMockStreamHandler(
+      _events,
+      MockStreamHandler.inline(onListen: (_, events) => sink = events),
+    );
+    await tester.pumpWidget(const VoiceApp());
+    await tester.pumpAndSettle();
+  }
+
+  Map<String, Object?> result({double? after = 0.8}) => {
+    'type': 'result',
+    'seconds': 10.0,
+    'rtf': 0.5,
+    'latencyMs': 152,
+    'similarityBefore': 0.4,
+    'similarityAfter': after,
+    'sdrBefore': null,
+    'sdrAfter': null,
+    'originalWave': List.filled(160, 0.5),
+    'separatedWave': List.filled(160, 0.2),
+  };
+
+  testWidgets('chưa đăng ký giọng thì chưa thu thử được', (tester) async {
+    await start(tester);
+    final button = find.widgetWithText(FilledButton, 'Đăng ký giọng trước đã');
+    expect(tester.widget<FilledButton>(button).onPressed, isNull);
+  });
+
+  testWidgets('từ chối quyền micro thì báo lỗi và không thu', (tester) async {
+    await start(tester, microphone: false);
+    await tester.tap(find.text('Đăng ký giọng'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Cần quyền micro'), findsOneWidget);
+    expect(calls.map((c) => c.method), isNot(contains('startEnroll')));
+  });
+
+  testWidgets('tự dừng đăng ký khi đủ thời gian', (tester) async {
+    await start(tester);
+    sink.success({'type': 'state', 'value': 'enrolling', 'enrolled': false});
+    await tester.pump();
+    await tester.pump();
+    for (var i = 0; i < 12; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(calls.map((c) => c.method), contains('finishEnroll'));
+    sink.success({'type': 'state', 'value': 'idle', 'enrolled': true});
+    await tester.pumpAndSettle();
+    expect(find.text('Bắt đầu thu'), findsOneWidget);
+  });
+
+  testWidgets('hiện kết quả và đổi bản khi đang phát', (tester) async {
+    await start(tester, enrolled: true);
+    sink.success(result());
+    await tester.pumpAndSettle();
+    expect(find.text('40% → 80%'), findsOneWidget);
+    expect(find.text('Nhanh gấp 2.0 lần thời gian thực'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Phát'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Gốc'));
+    await tester.pumpAndSettle();
+    final plays = calls.where((c) => c.method == 'play').toList();
+    expect(plays.map((c) => (c.arguments as Map)['separated']), [true, false]);
+  });
+
+  testWidgets('bản tách gần như im lặng thì không hiện phần trăm', (tester) async {
+    await start(tester, enrolled: true);
+    sink.success(result(after: null));
+    await tester.pumpAndSettle();
+    expect(find.text('Không đủ tiếng nói để đo'), findsOneWidget);
+  });
+}
