@@ -58,6 +58,7 @@ class MainActivity : FlutterActivity() {
                 main.post { if (error == null) result.success(status) else result.error("gemini", error, null) }
             }
             "forgetGemini" -> voice.forgetGemini()
+            "setSpeechRate" -> voice.setSpeechRate((call.argument<Double>("value") ?: 1.0).toFloat())
             "startConversation" -> voice.startConversation(
                 model(),
                 call.argument<Int>("silenceMs") ?: 700,

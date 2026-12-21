@@ -548,6 +548,9 @@ class Speaker(context: Context, private val onWarning: (String) -> Unit) {
     /** Chờ bộ đọc của máy khởi động xong, để câu trả lời đầu tiên không phải chờ. */
     fun warmUp(): Boolean = usable
 
+    /** Tốc độ đọc: 1 là bình thường, 2 là nhanh gấp đôi. Đổi lúc nào cũng được, áp dụng từ câu sau. */
+    @Volatile var rate = 1f
+
     private var currentLanguage = "vi"
     private val missingWarned = HashSet<String>()
 
@@ -572,6 +575,7 @@ class Speaker(context: Context, private val onWarning: (String) -> Unit) {
             return
         }
         useLanguage(language)
+        tts.setSpeechRate(rate)
         val latch = CountDownLatch(1)
         done = latch
         val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f) }

@@ -288,6 +288,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         return mapOf(
             "keyHint" to key?.takeLast(4),
             "model" to settings.getString(MODEL, DEFAULT_MODEL),
+            "speechRate" to settings.getFloat(SPEECH_RATE, 1f).toDouble(),
             "models" to settings.getString(MODELS, null)?.split(',')?.filter { it.isNotEmpty() }.orEmpty(),
         )
     }
@@ -316,8 +317,15 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         }
     }
 
+    /** Lưu tốc độ đọc và áp dụng ngay cho câu trả lời kế tiếp. */
+    fun setSpeechRate(value: Float) {
+        val rate = value.coerceIn(0.5f, 2f)
+        settings.edit().putFloat(SPEECH_RATE, rate).apply()
+        speaker?.rate = rate
+    }
+
     fun forgetGemini() {
-        settings.edit().clear().apply()
+        settings.edit().remove(KEY).remove(MODEL).remove(MODELS).apply() // giữ tốc độ đọc
         disconnectChat()
     }
 
@@ -379,6 +387,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
                     }.get()
                     recognizer()
                     val voice = speaker ?: Speaker(context, ::warn).also { speaker = it }
+                    voice.rate = settings.getFloat(SPEECH_RATE, 1f)
                     voice.warmUp()
                 }
                 var picked: String? = null
@@ -755,6 +764,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         const val MODEL = "model"
         const val MODELS = "models"
         const val DEFAULT_MODEL = "gemini-flash-latest"
+        const val SPEECH_RATE = "speech_rate"
         val END = FloatArray(0)
     }
 }
