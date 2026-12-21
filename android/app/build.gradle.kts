@@ -6,6 +6,11 @@ plugins {
 
 android {
     namespace = "com.example.project_1"
+
+    packaging {
+        // Bản x86 của sherpa-onnx cũng có libonnxruntime.so; dùng bản của onnxruntime-android.
+        jniLibs.pickFirsts += "**/libonnxruntime.so"
+    }
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -50,5 +55,8 @@ flutter {
 
 dependencies {
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
+    // Sherpa-ONNX v2.0.4 (Apache-2.0), bản gói sẵn ONNX Runtime riêng nên không đụng onnxruntime-android.
+    implementation(files("libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"))
+    testImplementation("junit:junit:4.13.2")
 }
 

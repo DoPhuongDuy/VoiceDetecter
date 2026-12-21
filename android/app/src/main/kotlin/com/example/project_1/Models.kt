@@ -20,13 +20,13 @@ class ModelStore(private val context: Context) {
     val env: OrtEnvironment = OrtEnvironment.getEnvironment()
     private val sessions = HashMap<String, OrtSession>()
 
-    fun session(name: String): OrtSession = sessions[name] ?: run {
+    fun session(name: String, threads: Int = 4): OrtSession = sessions[name] ?: run {
         // Hai bản separator chiếm nhiều RAM, nên bỏ bản cũ trước khi nạp bản mới.
         if (name.startsWith(SEPARATOR)) {
             sessions.keys.filter { it.startsWith(SEPARATOR) }.forEach { sessions.remove(it)?.close() }
         }
         OrtSession.SessionOptions().use { options ->
-            options.setIntraOpNumThreads(min(4, Runtime.getRuntime().availableProcessors()))
+            options.setIntraOpNumThreads(min(threads, Runtime.getRuntime().availableProcessors()))
             env.createSession(extract(name).path, options).also { sessions[name] = it }
         }
     }

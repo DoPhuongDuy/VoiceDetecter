@@ -3,7 +3,12 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-enum EngineState { idle, enrolling, recording, demo, processing }
+enum EngineState { idle, enrolling, recording, demo, conversing, processing }
+
+/// Một luồng sự kiện dùng chung cho mọi màn hình, vì phía Android chỉ giữ một người nghe.
+final Stream<Object?> voiceEvents = const EventChannel(
+  'voice_extractor/events',
+).receiveBroadcastStream();
 
 enum SeparatorModel { int8, fp32 }
 
@@ -65,9 +70,7 @@ class LiveView {
 /// Cầu nối tới phần Kotlin và trạng thái cho giao diện.
 class VoiceEngine extends ChangeNotifier {
   VoiceEngine() {
-    _events = const EventChannel(
-      'voice_extractor/events',
-    ).receiveBroadcastStream().listen(_onEvent, onError: (Object e) => _setError('$e'));
+    _events = voiceEvents.listen(_onEvent, onError: (Object e) => _setError('$e'));
     unawaited(_loadEnrollment());
   }
 

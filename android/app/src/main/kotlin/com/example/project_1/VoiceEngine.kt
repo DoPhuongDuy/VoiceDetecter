@@ -20,7 +20,7 @@ import kotlin.math.sqrt
  * [emit] có thể được gọi từ luồng bất kỳ.
  */
 class VoiceEngine(private val context: Context, private val emit: (Map<String, Any?>) -> Unit) {
-    private enum class State { IDLE, ENROLLING, RECORDING, DEMO, PROCESSING }
+    private enum class State { IDLE, ENROLLING, RECORDING, DEMO, CONVERSING, PROCESSING }
 
     // ONNX Runtime tạo luồng con từ luồng này, nên chúng cũng được ưu tiên như luồng âm thanh.
     private val worker = Executors.newSingleThreadExecutor { task ->
@@ -42,6 +42,12 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
     private var enrollment = Samples()
     private var queue = LinkedBlockingQueue<FloatArray>()
 
+    @Volatile private var assistant: Assistant? = null
+    @Volatile private var conversation: LinkedBlockingQueue<FloatArray>? = null
+    @Volatile private var selfTest: SelfTest? = null
+    @Volatile private var recognizer: com.k2fsa.sherpa.onnx.OnlineRecognizer? = null
+    @Volatile private var phase = ""
+    private val settings = context.getSharedPreferences("gemini", Context.MODE_PRIVATE)
     @Volatile private var demoCancelled = false
     @Volatile private var original = FloatArray(0)
     @Volatile private var separated = FloatArray(0)
@@ -70,6 +76,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         setState(State.IDLE)
     }
 
+    @Synchronized
     private fun startRecorder(onBlock: (FloatArray) -> Unit) {
         val next = Recorder(
             onBlock = { block ->
@@ -275,6 +282,335 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         setState(State.IDLE)
     }
 
+    /** Thông tin Gemini đã lưu. Không bao giờ trả API key về giao diện, chỉ 4 ký tự cuối. */
+    fun geminiStatus(): Map<String, Any?> {
+        val key = settings.getString(KEY, null)
+        return mapOf(
+            "keyHint" to key?.takeLast(4),
+            "model" to settings.getString(MODEL, DEFAULT_MODEL),
+            "models" to settings.getString(MODELS, null)?.split(',')?.filter { it.isNotEmpty() }.orEmpty(),
+        )
+    }
+
+    /** Kiểm tra key bằng cách lấy danh sách model, rồi mới lưu. Chạy trên luồng riêng. */
+    fun saveGemini(key: String?, model: String?, done: (Map<String, Any?>?, String?) -> Unit) {
+        thread(name = "gemini-check") {
+            try {
+                val apiKey = key?.trim()?.takeIf { it.isNotEmpty() } ?: settings.getString(KEY, null)
+                    ?: error("Hãy nhập API key")
+                val models = GeminiClient.listModels(apiKey)
+                check(models.isNotEmpty()) { "Key này không dùng được model Gemini nào" }
+                val chosen = model?.takeIf { it in models }
+                    ?: settings.getString(MODEL, null)?.takeIf { it in models }
+                    ?: DEFAULT_MODEL.takeIf { it in models }
+                    ?: models.firstOrNull { it.contains("flash") } ?: models.first()
+                settings.edit()
+                    .putString(KEY, apiKey)
+                    .putString(MODEL, chosen)
+                    .putString(MODELS, models.joinToString(","))
+                    .apply()
+                done(geminiStatus(), null)
+            } catch (e: Exception) {
+                done(null, e.message ?: "Không kiểm tra được API key")
+            }
+        }
+    }
+
+    fun forgetGemini() {
+        settings.edit().clear().apply()
+        disconnectChat()
+    }
+
+    // ---- Kết nối chat: dựng khi mở tab Trò chuyện, giữ tới khi thoát app ----
+
+    private enum class Link { NONE, CONNECTING, READY, FAILED }
+
+    @Volatile private var link = Link.NONE
+    @Volatile private var linkGeneration = 0
+    @Volatile private var linkModels: List<String> = emptyList()
+    @Volatile private var linkLatency = 0L
+    @Volatile private var linkMessage: String? = null
+    @Volatile private var speaker: Speaker? = null
+    private var keepAlive: java.util.concurrent.ScheduledExecutorService? = null
+
+    fun chatStatus(): Map<String, Any?> = mapOf(
+        "state" to link.name.lowercase(),
+        "model" to linkModels.firstOrNull(),
+        "latencyMs" to linkLatency,
+        "message" to linkMessage,
+    )
+
+    private fun emitLink() = emit(mapOf("type" to "connection") + chatStatus())
+
+    /** Model chép lời, nạp một lần và giữ lại (vài giây nên không nạp lại mỗi lần). */
+    @Synchronized
+    private fun recognizer(): com.k2fsa.sherpa.onnx.OnlineRecognizer =
+        recognizer ?: StreamingAsr.load(context.assets).also { recognizer = it }
+
+    /**
+     * Mở kết nối chat: dò model Gemini nào đang trả lời nhanh (đồng thời mở sẵn kết nối HTTPS),
+     * và nạp sẵn mọi thứ chạy trên máy (tách giọng, VAD, chép lời, giọng đọc).
+     * Gọi lại khi đã kết nối thì chỉ báo trạng thái, trừ khi [force].
+     */
+    fun connectChat(force: Boolean) {
+        val generation: Int
+        synchronized(this) {
+            if (!force && (link == Link.CONNECTING || link == Link.READY)) {
+                emitLink()
+                return
+            }
+            generation = ++linkGeneration
+            link = Link.CONNECTING
+            linkMessage = null
+        }
+        emitLink()
+        thread(name = "chat-connect") {
+            try {
+                val key = settings.getString(KEY, null) ?: error("Hãy nhập Gemini API key")
+                val order = GeminiClient.candidates(
+                    settings.getString(MODEL, DEFAULT_MODEL)!!,
+                    settings.getString(MODELS, null)?.split(',').orEmpty(),
+                ).toMutableList()
+                // Nạp phần chạy trên máy song song với lúc dò mạng.
+                val local = thread(name = "chat-preload") {
+                    worker.submit {
+                        store.session("separator_int8.onnx")
+                        store.session("silero_vad.onnx", threads = 1)
+                    }.get()
+                    recognizer()
+                    val voice = speaker ?: Speaker(context, ::warn).also { speaker = it }
+                    voice.warmUp()
+                }
+                var picked: String? = null
+                var failure: Exception? = null
+                for (model in order) {
+                    try {
+                        linkLatency = GeminiClient.probe(key, model)
+                        picked = model
+                        break
+                    } catch (e: java.io.IOException) {
+                        if (e is GeminiException && !e.transient) throw e
+                        failure = e
+                        Log.w(TAG, "$model không phản hồi lúc kết nối (${e.javaClass.simpleName})")
+                    }
+                }
+                if (picked == null) throw failure ?: IllegalStateException("Không model Gemini nào phản hồi")
+                order.remove(picked)
+                order.add(0, picked)
+                local.join()
+                if (generation != linkGeneration) return@thread
+                linkModels = order
+                link = Link.READY
+                Log.i(TAG, "Đã kết nối chat: $picked (${linkLatency} ms)")
+                scheduleKeepAlive(key, generation)
+            } catch (e: Exception) {
+                if (generation != linkGeneration) return@thread
+                link = Link.FAILED
+                linkMessage = e.message ?: "Không kết nối được"
+            }
+            emitLink()
+        }
+    }
+
+    /** Cứ 4 phút gửi một lệnh nhẹ để kết nối HTTPS không bị đóng; hỏng thì tự kết nối lại. */
+    @Synchronized
+    private fun scheduleKeepAlive(key: String, generation: Int) {
+        keepAlive?.shutdownNow()
+        keepAlive = Executors.newSingleThreadScheduledExecutor().also { timer ->
+            timer.scheduleWithFixedDelay({
+                if (generation != linkGeneration) return@scheduleWithFixedDelay
+                try {
+                    GeminiClient.keepAlive(key, linkModels.first())
+                } catch (e: Exception) {
+                    Log.w(TAG, "Giữ kết nối lỗi (${e.javaClass.simpleName}), kết nối lại")
+                    connectChat(force = true)
+                }
+            }, KEEP_ALIVE_MINUTES, KEEP_ALIVE_MINUTES, java.util.concurrent.TimeUnit.MINUTES)
+        }
+    }
+
+    /** Đóng kết nối chat; chỉ gọi khi thoát app hoặc xóa API key. */
+    @Synchronized
+    fun disconnectChat() {
+        linkGeneration++
+        keepAlive?.shutdownNow()
+        keepAlive = null
+        speaker?.shutdown()
+        speaker = null
+        link = Link.NONE
+        linkModels = emptyList()
+        emitLink()
+    }
+
+    /**
+     * Trò chuyện: tách giọng bạn, Silero VAD chốt từng câu, Gemini chép lời và trả lời,
+     * rồi máy đọc câu trả lời lên.
+     */
+    fun startConversation(model: String, silenceMs: Int, selfTest: Boolean = false, sendAudio: Boolean = false) {
+        check(state == State.IDLE) { "Đang bận" }
+        val apiKey = settings.getString(KEY, null) ?: error("Hãy nhập Gemini API key trước")
+        val test = if (selfTest) SelfTest(context) else null
+        val saved = if (test == null) loadEmbedding() else null
+        player.stop()
+        val voice = speaker
+        check(link == Link.READY && voice != null) { "Chưa kết nối xong, chờ một chút rồi bấm lại" }
+        val client = GeminiClient(apiKey, linkModels)
+        val blocks = LinkedBlockingQueue<FloatArray>()
+        val helper = Assistant(voice, client, emit, { emitPhase() }) { resumeMic(blocks) }
+        helper.sendAudio = sendAudio
+        listening = true
+        assistant = helper
+        conversation = blocks
+        this.selfTest = test
+        phase = ""
+        setState(State.CONVERSING)
+        emitPhase()
+        submit {
+            var asr: StreamingAsr? = null
+            try {
+                val embedding = saved ?: run {
+                    warn("Tự kiểm tra: máy đang tạo giọng đọc thử…")
+                    test!!.prepare(::warn)
+                    encoder.embed(AudioMath.keepVoiced(test.enrollment))
+                }
+                val rec = recognizer()
+                asr = StreamingAsr(rec, onPartial = { emit(mapOf("type" to "partial", "text" to it)) }) { text, audio ->
+                    Log.i(TAG, "ASR chốt câu (${audio.size * 1000 / SAMPLE_RATE} ms âm thanh): $text")
+                    helper.submit(text, audio)
+                }
+                if (state != State.CONVERSING) return@submit
+                if (test != null) {
+                    warn("Tự kiểm tra: máy tự đọc 6 câu, có tiếng người khác chen vào.")
+                    thread(name = "selftest-source") { test.feed(blocks, helper, END) { listening } }
+                } else {
+                    warn(null)
+                    startRecorder(blocks::put)
+                }
+                converse(blocks, embedding, model, silenceMs, asr)
+            } finally {
+                stopRecorder()
+                test?.cancelled = true
+                this.selfTest = null
+                asr?.close()
+                helper.shutdown()
+                assistant = null
+                if (state == State.CONVERSING) setState(State.IDLE)
+            }
+        }
+    }
+
+    private fun warn(message: String?) = emit(mapOf("type" to "warning", "message" to message))
+
+    /** Đổi chế độ gửi ngay cả khi đang trò chuyện. */
+    fun setSendAudio(value: Boolean) {
+        assistant?.sendAudio = value
+    }
+
+    /** Micro có đang ghi không. Tắt từ lúc VAD chốt câu đến khi xong lượt trả lời. */
+    @Volatile private var listening = true
+
+    /** VAD vừa chốt một câu thật: tắt micro, không ghi và không tách giọng trong lúc chờ trả lời. */
+    private fun pauseMic() {
+        listening = false
+        stopRecorder() // các khối còn chờ trong hàng đợi sẽ bị bỏ qua
+    }
+
+    /** Xong lượt (đã đọc xong trả lời, hoặc không có gì để trả lời): bật lại micro. */
+    private fun resumeMic(blocks: LinkedBlockingQueue<FloatArray>) {
+        Thread.sleep(RESUME_DELAY_MS) // chờ tiếng loa tắt hẳn trong phòng
+        if (state != State.CONVERSING || conversation !== blocks || listening) return
+        blocks.put(PAUSE) // báo luồng xử lý xóa trạng thái câu cũ trước khi nghe tiếp
+        listening = true
+        if (selfTest == null) startRecorder(blocks::put)
+    }
+
+    fun stopConversation() {
+        if (state != State.CONVERSING) return
+        selfTest?.cancelled = true
+        stopRecorder()
+        conversation?.put(END)
+        conversation = null
+        assistant?.shutdown()
+    }
+
+    @Volatile private var hearing = false
+
+    private fun emitPhase() {
+        val helper = assistant ?: return
+        val next = when {
+            helper.speaking -> "speaking"
+            hearing -> "hearing"
+            helper.working -> "thinking"
+            else -> "listening"
+        }
+        val key = "$next/${helper.paused}"
+        if (key == phase) return
+        phase = key
+        emit(mapOf("type" to "phase", "value" to next, "paused" to helper.paused))
+    }
+
+    /**
+     * Một luồng cho mọi khối âm thanh: REAL-TSE tách giọng, Silero VAD chấm từng khung 32 ms,
+     * Segmenter gửi ngay các khung trong câu cho ASR (chạy song song trên luồng riêng) và
+     * gửi dấu chốt câu đúng chỗ VAD dừng, nên ASR luôn có đủ dữ liệu của câu.
+     */
+    private fun converse(
+        blocks: LinkedBlockingQueue<FloatArray>,
+        embedding: FloatArray,
+        model: String,
+        silenceMs: Int,
+        asr: StreamingAsr,
+    ) {
+        // Tạo mới mỗi lần bật lại micro: giữ trạng thái cũ qua khoảng tắt micro làm méo âm thanh lúc nối.
+        var separator = StreamingSeparator(store, "separator_$model.onnx", embedding)
+        var vad = SileroVad(store)
+        val segmenter = Segmenter(silenceMs)
+        var frames = FloatArray(0)
+        var lagLogged = 0L
+        fun updateHearing() {
+            if (hearing != segmenter.inSpeech) {
+                hearing = segmenter.inSpeech
+                emitPhase()
+            }
+        }
+        while (true) {
+            val block = blocks.take()
+            if (block === END) break
+            if (block === PAUSE) {
+                segmenter.reset(asr::push)
+                frames = FloatArray(0)
+                separator = StreamingSeparator(store, "separator_$model.onnx", embedding)
+                vad = SileroVad(store)
+                updateHearing()
+                emit(mapOf("type" to "vad", "value" to 0.0))
+                continue
+            }
+            if (blocks.size > LAG_BLOCKS && System.nanoTime() - lagLogged > 5_000_000_000L) {
+                lagLogged = System.nanoTime()
+                Log.w(TAG, "Xử lý chậm hơn thời gian thực: còn ${blocks.size} khối chờ")
+            }
+            if (!listening) continue // khối thu trước lúc tắt micro
+            val voice = separator.push(block)
+            if (voice.isEmpty()) continue
+            val probs = vad.push(voice)
+            frames += voice
+            var peak = 0f
+            for (p in probs) {
+                val frame = frames.copyOfRange(0, SileroVad.FRAME)
+                frames = frames.copyOfRange(SileroVad.FRAME, frames.size)
+                peak = max(peak, p)
+                if (!listening) break
+                segmenter.accept(frame, p) { segment ->
+                    asr.push(segment)
+                    if (segment is Segment.End && segment.keep) pauseMic()
+                }
+            }
+            updateHearing()
+            emit(mapOf("type" to "vad", "value" to peak.toDouble()))
+        }
+        hearing = false
+    }
+
     private fun peaks(x: FloatArray, size: Int) = DoubleArray((size + LIVE_STEP - 1) / LIVE_STEP) { p ->
         var peak = 0f
         for (i in p * LIVE_STEP until minOf((p + 1) * LIVE_STEP, size)) peak = max(peak, abs(x[i]))
@@ -295,6 +631,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         emit(mapOf("type" to "playbackDone"))
         when (state) {
             State.RECORDING -> finishTake()
+            State.CONVERSING -> stopConversation()
             State.DEMO -> demoCancelled = true
             State.ENROLLING -> {
                 stopRecorder()
@@ -304,9 +641,15 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         }
     }
 
+    /** Thoát app: dừng mọi thứ và đóng kết nối chat. */
     fun close() {
         onBackground()
-        worker.execute(store::close)
+        disconnectChat()
+        worker.execute {
+            recognizer?.release()
+            recognizer = null
+            store.close()
+        }
         worker.shutdown()
     }
 
@@ -336,6 +679,14 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         const val WAVE_POINTS = 160
         const val LIVE_STEP = 512 // 32 ms mỗi vạch sóng
         const val DEMO_BLOCK = 800
+        const val RESUME_DELAY_MS = 250L
+        const val KEEP_ALIVE_MINUTES = 4L
+        val PAUSE = FloatArray(0)
+        const val LAG_BLOCKS = 4
+        const val KEY = "api_key"
+        const val MODEL = "model"
+        const val MODELS = "models"
+        const val DEFAULT_MODEL = "gemini-flash-latest"
         val END = FloatArray(0)
     }
 }

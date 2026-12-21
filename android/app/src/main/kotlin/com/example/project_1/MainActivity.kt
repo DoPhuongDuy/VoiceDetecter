@@ -50,6 +50,21 @@ class MainActivity : FlutterActivity() {
         fun listen() = call.argument<Boolean>("listen") ?: false
         when (call.method) {
             "isEnrolled" -> return result.success(voice.isEnrolled)
+            "geminiStatus" -> return result.success(voice.geminiStatus())
+            "saveGemini" -> return voice.saveGemini(call.argument("key"), call.argument("model")) { status, error ->
+                main.post { if (error == null) result.success(status) else result.error("gemini", error, null) }
+            }
+            "forgetGemini" -> voice.forgetGemini()
+            "startConversation" -> voice.startConversation(
+                model(),
+                call.argument<Int>("silenceMs") ?: 700,
+                call.argument<Boolean>("selfTest") ?: false,
+                call.argument<Boolean>("sendAudio") ?: false,
+            )
+            "stopConversation" -> voice.stopConversation()
+            "connectChat" -> voice.connectChat(call.argument<Boolean>("force") ?: false)
+            "chatStatus" -> return result.success(voice.chatStatus())
+            "setSendAudio" -> voice.setSendAudio(call.argument<Boolean>("value") ?: false)
             "prepare" -> voice.prepare(model())
             "startEnroll" -> voice.startEnroll()
             "finishEnroll" -> voice.finishEnroll()
