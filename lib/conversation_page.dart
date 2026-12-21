@@ -55,7 +55,7 @@ class _ConversationPageState extends State<ConversationPage> {
                       if (!chat.running) _KeyCard(chat),
                       if (chat.hasKey) _LinkStatus(chat),
                       _SendMode(chat),
-                      const SizedBox(height: 12),
+                      _SpeechRate(chat),
                       _Controls(chat),
                     ],
                   ),
@@ -218,6 +218,38 @@ class _LinkStatus extends StatelessWidget {
             TextButton(onPressed: () => chat.connect(force: true), child: const Text('Thử lại')),
         ],
       ),
+    );
+  }
+}
+
+/// Thanh chỉnh tốc độ đọc câu trả lời.
+class _SpeechRate extends StatelessWidget {
+  const _SpeechRate(this.chat);
+
+  final ConversationController chat;
+
+  @override
+  Widget build(BuildContext context) {
+    final rate = '${chat.speechRate.toStringAsFixed(1)}×';
+    return Row(
+      children: [
+        const Icon(Icons.speed, size: 20),
+        const SizedBox(width: 8),
+        const Text('Tốc độ đọc'),
+        Expanded(
+          child: Slider(
+            value: chat.speechRate,
+            min: 0.5,
+            max: 2,
+            divisions: 15,
+            label: rate,
+            semanticFormatterCallback: (_) => 'Tốc độ đọc $rate',
+            onChanged: chat.setSpeechRate,
+            onChangeEnd: (_) => chat.saveSpeechRate(),
+          ),
+        ),
+        SizedBox(width: 40, child: Text(rate, textAlign: TextAlign.end)),
+      ],
     );
   }
 }

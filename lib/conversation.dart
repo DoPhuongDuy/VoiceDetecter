@@ -63,6 +63,9 @@ class ConversationController extends ChangeNotifier {
   double voice = 0;
   int silenceMs = 700;
 
+  /// Tốc độ đọc câu trả lời (1 = bình thường).
+  double speechRate = 1.0;
+
   /// true: gửi thẳng giọng nói (đã tách) cho Gemini; false: gửi văn bản ASR chép được.
   bool sendAudio = false;
   final List<ChatMessage> messages = [];
@@ -114,6 +117,7 @@ class ConversationController extends ChangeNotifier {
     keyHint = status['keyHint'] as String?;
     model = status['model'] as String? ?? model;
     models = (status['models'] as List?)?.cast<String>() ?? const [];
+    speechRate = (status['speechRate'] as num?)?.toDouble() ?? speechRate;
   }
 
   void _setError(String? message) {
@@ -208,6 +212,14 @@ class ConversationController extends ChangeNotifier {
       notifyListeners();
     }
   }
+
+  /// Đổi tốc độ đọc; lưu lại và áp dụng từ câu trả lời kế tiếp, kể cả khi đang trò chuyện.
+  void setSpeechRate(double value) {
+    speechRate = value;
+    notifyListeners();
+  }
+
+  Future<void> saveSpeechRate() => _call('setSpeechRate', {'value': speechRate});
 
   void setSilence(int value) {
     silenceMs = value;
