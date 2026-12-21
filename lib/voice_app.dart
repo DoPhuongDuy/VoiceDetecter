@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'voice_page.dart';
+import 'home_page.dart';
 
 void main() {
   runApp(const VoiceApp());
@@ -22,7 +22,7 @@ class VoiceApp extends StatelessWidget {
       title: 'Tách giọng',
       theme: _theme(Brightness.light),
       darkTheme: _theme(Brightness.dark),
-      home: const VoicePage(),
+      home: const HomePage(),
     );
   }
 }

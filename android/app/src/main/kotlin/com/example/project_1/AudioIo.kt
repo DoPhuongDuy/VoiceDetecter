@@ -1,14 +1,19 @@
 package com.example.project_1
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.math.max
 
@@ -16,6 +21,10 @@ import kotlin.math.max
 class Recorder(private val onBlock: (FloatArray) -> Unit, private val onError: (String) -> Unit) {
     @Volatile private var running = false
     private var worker: Thread? = null
+
+    /** Mã phiên âm thanh của AudioRecord đang chạy, để phân biệt với ứng dụng khác. */
+    @Volatile var sessionId: Int? = null
+        private set
 
     @SuppressLint("MissingPermission")
     fun start() {
@@ -34,6 +43,7 @@ class Recorder(private val onBlock: (FloatArray) -> Unit, private val onError: (
             record.release()
             error("Không mở được micro")
         }
+        sessionId = record.audioSessionId
         running = true
         worker = thread(name = "recorder") {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
@@ -59,6 +69,7 @@ class Recorder(private val onBlock: (FloatArray) -> Unit, private val onError: (
         running = false
         worker?.join()
         worker = null
+        sessionId = null
     }
 
     private companion object {
@@ -131,6 +142,99 @@ class Player(private val onPosition: (Double) -> Unit, private val onDone: () ->
 
     private companion object {
         const val BLOCK = 1600 // 100 ms
+    }
+}
+
+/**
+ * Phát từng đoạn ngay khi vừa tách xong.
+ *
+ * Với [headphonesOnly], tự im khi âm thanh ra loa ngoài để tiếng không dội ngược vào micro.
+ */
+class LivePlayer(private val headphonesOnly: Boolean) {
+    private class Chunk(val samples: FloatArray, val end: Long)
+
+    private val queue = LinkedBlockingQueue<Chunk>()
+    @Volatile private var running = true
+
+    /** Vị trí (tính theo mẫu đầu vào) của âm thanh đang ra tai người nghe. */
+    @Volatile var heard = 0L
+        private set
+
+    @Volatile var audible = false
+        private set
+
+    private val worker = thread(name = "live-player") {
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+        val minBytes = AudioTrack.getMinBufferSize(
+            SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT,
+        )
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setSampleRate(SAMPLE_RATE)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                    .build(),
+            )
+            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+            .setBufferSizeInBytes(max(minBytes, SAMPLE_RATE / 10 * 4))
+            .build()
+        try {
+            track.play()
+            var written = 0L
+            while (running) {
+                val chunk = queue.poll(100, TimeUnit.MILLISECONDS) ?: continue
+                // Bị dồn thì bỏ bớt phần nghe trực tiếp; bản lưu trong Kết quả vẫn đủ.
+                if (queue.size > MAX_QUEUED) continue
+                val speaker = track.routedDevice?.type in SPEAKERS
+                audible = !(headphonesOnly && speaker)
+                if (!audible) chunk.samples.fill(0f)
+                track.write(chunk.samples, 0, chunk.samples.size, AudioTrack.WRITE_BLOCKING)
+                written += chunk.samples.size
+                val played = track.playbackHeadPosition.toLong() and 0xffffffffL
+                heard = chunk.end - (written - played)
+            }
+        } finally {
+            audible = false
+            track.release()
+        }
+    }
+
+    fun play(samples: FloatArray, end: Long) {
+        if (samples.isNotEmpty()) queue.put(Chunk(samples.copyOf(), end))
+    }
+
+    fun stop() {
+        running = false
+        worker.join()
+    }
+
+    companion object {
+        private const val MAX_QUEUED = 3
+        private val SPEAKERS = setOf(
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE,
+            AudioDeviceInfo.TYPE_BUILTIN_EARPIECE,
+        )
+        private val HEADPHONES = setOf(
+            AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_USB_HEADSET,
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            AudioDeviceInfo.TYPE_BLE_HEADSET,
+            AudioDeviceInfo.TYPE_HEARING_AID,
+        )
+
+        fun hasHeadphones(context: Context): Boolean =
+            context.getSystemService(AudioManager::class.java)
+                .getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                .any { it.type in HEADPHONES }
     }
 }
 
