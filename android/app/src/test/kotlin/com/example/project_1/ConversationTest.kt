@@ -127,3 +127,16 @@ class SegmentEndTest {
         assertEquals(10, end!!.silentFrames)
     }
 }
+
+class SegmentYieldTest {
+    @Test
+    fun nhuongMicroThiBoCauDangDo() {
+        val s = Segmenter(silenceMs = 320)
+        val frame = FloatArray(SileroVad.FRAME)
+        val events = ArrayList<Segment>()
+        List(20) { 0.9f }.forEach { p -> s.accept(frame, p) { events += it } }
+        s.reset(discard = true) { events += it }
+        assertFalse((events.last() as Segment.End).keep)
+        assertFalse(s.inSpeech)
+    }
+}

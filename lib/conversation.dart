@@ -57,6 +57,9 @@ class ConversationController extends ChangeNotifier {
   bool busyElsewhere = false;
   ConversationPhase phase = ConversationPhase.listening;
   bool paused = false;
+
+  /// Đã nhường micro cho ứng dụng khác; sẽ tự lấy lại khi micro rảnh.
+  bool micYielded = false;
   double voice = 0;
   int silenceMs = 700;
 
@@ -130,6 +133,7 @@ class ConversationController extends ChangeNotifier {
       case 'phase':
         phase = ConversationPhase.values.byName(e['value']! as String);
         paused = e['paused']! as bool;
+        micYielded = e['micYielded'] as bool? ?? false;
       case 'vad':
         voice = e['value']! as double;
       case 'connection':
@@ -216,8 +220,11 @@ class ConversationController extends ChangeNotifier {
       _setError('Cần quyền micro để trò chuyện. Bật quyền này trong phần cài đặt của app.');
       return;
     }
+    // Để thông báo khi chạy nền (nhường/lấy lại micro) hiện được; từ chối thì vẫn trò chuyện bình thường.
+    await _channel.invokeMethod<bool>('requestNotifications');
     messages.clear();
     partial = '';
+    micYielded = false;
     warning = null;
     paused = false;
     phase = ConversationPhase.listening;

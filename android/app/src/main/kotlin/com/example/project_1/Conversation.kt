@@ -94,8 +94,8 @@ class Segmenter(private val silenceMs: Int) {
         private set
 
     /** Bỏ trạng thái; nếu đang dở câu thì chốt câu đó lại. */
-    fun reset(out: (Segment) -> Unit) {
-        if (inSpeech) out(Segment.End(voicedFrames * FRAME_MS >= MIN_SPEECH_MS, quietFrames))
+    fun reset(discard: Boolean = false, out: (Segment) -> Unit) {
+        if (inSpeech) out(Segment.End(!discard && voicedFrames * FRAME_MS >= MIN_SPEECH_MS, quietFrames))
         preRoll.clear()
         inSpeech = false
         frames = 0
@@ -128,7 +128,7 @@ class Segmenter(private val silenceMs: Int) {
         } else {
             quietFrames++
         }
-        if (quietFrames * FRAME_MS >= silenceMs || frames >= MAX_FRAMES) reset(out)
+        if (quietFrames * FRAME_MS >= silenceMs || frames >= MAX_FRAMES) reset(out = out)
     }
 
     private companion object {

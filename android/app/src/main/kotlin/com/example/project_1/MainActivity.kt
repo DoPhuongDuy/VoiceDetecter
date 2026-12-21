@@ -12,29 +12,32 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private val main = Handler(Looper.getMainLooper())
-    private var events: EventChannel.EventSink? = null
     private var engine: VoiceEngine? = null
     private var permissionResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        val voice = VoiceEngine(applicationContext) { event -> main.post { events?.success(event) } }
+        // Engine sống theo tiến trình (không theo Activity) để trò chuyện tiếp được khi chạy nền.
+        val voice = VoiceHost.engine(this)
         engine = voice
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         EventChannel(messenger, "voice_extractor/events").setStreamHandler(
             object : EventChannel.StreamHandler {
                 override fun onListen(arguments: Any?, sink: EventChannel.EventSink) {
-                    events = sink
+                    VoiceHost.sink = sink
                 }
 
                 override fun onCancel(arguments: Any?) {
-                    events = null
+                    VoiceHost.sink = null
                 }
             },
         )
         MethodChannel(messenger, "voice_extractor").setMethodCallHandler { call, result ->
             if (call.method == "requestMicrophone") {
-                requestMicrophone(result)
+                request(Manifest.permission.RECORD_AUDIO, MICROPHONE_REQUEST, result)
+            } else if (call.method == "requestNotifications") {
+                if (android.os.Build.VERSION.SDK_INT < 33) result.success(true)
+                else request(Manifest.permission.POST_NOTIFICATIONS, NOTIFICATION_REQUEST, result)
             } else {
                 try {
                     handle(voice, call, result)
@@ -79,20 +82,19 @@ class MainActivity : FlutterActivity() {
         result.success(null)
     }
 
-    private fun requestMicrophone(result: MethodChannel.Result) {
-        val permission = Manifest.permission.RECORD_AUDIO
+    private fun request(permission: String, code: Int, result: MethodChannel.Result) {
         if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
             result.success(true)
             return
         }
         permissionResult?.success(false)
         permissionResult = result
-        requestPermissions(arrayOf(permission), MICROPHONE_REQUEST)
+        requestPermissions(arrayOf(permission), code)
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<String>, grants: IntArray) {
         super.onRequestPermissionsResult(code, permissions, grants)
-        if (code != MICROPHONE_REQUEST) return
+        if (code != MICROPHONE_REQUEST && code != NOTIFICATION_REQUEST) return
         permissionResult?.success(grants.firstOrNull() == PackageManager.PERMISSION_GRANTED)
         permissionResult = null
     }
@@ -103,13 +105,15 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
-        events = null
-        engine?.close()
+        VoiceHost.sink = null
+        // Chỉ dừng hẳn khi người dùng thoát app; Activity bị tạo lại thì engine vẫn chạy tiếp.
+        if (isFinishing) VoiceHost.shutdown()
         engine = null
         super.cleanUpFlutterEngine(flutterEngine)
     }
 
     private companion object {
         const val MICROPHONE_REQUEST = 1
+        const val NOTIFICATION_REQUEST = 2
     }
 }

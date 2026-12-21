@@ -253,6 +253,7 @@ class _Controls extends StatelessWidget {
       ConversationPhase.thinking => 'Đang chép lời và nghĩ…',
       ConversationPhase.speaking => 'Đang đọc trả lời',
     };
+    if (chat.micYielded) return 'Đã nhường micro cho ứng dụng khác. Sẽ tự tiếp tục khi micro rảnh.';
     return chat.paused ? 'Tạm dừng. Gọi "Duy" để tiếp tục. ($what)' : what;
   }
 
@@ -310,8 +311,8 @@ class _Controls extends StatelessWidget {
         Row(
           children: [
             Icon(
-              chat.paused ? Icons.pause_circle : Icons.graphic_eq,
-              color: chat.paused ? colors.outline : colors.primary,
+              chat.micYielded ? Icons.mic_off : (chat.paused ? Icons.pause_circle : Icons.graphic_eq),
+              color: chat.micYielded ? colors.error : (chat.paused ? colors.outline : colors.primary),
             ),
             const SizedBox(width: 8),
             Expanded(child: Text(_status(chat), style: Theme.of(context).textTheme.titleMedium)),

@@ -22,6 +22,10 @@ class Recorder(private val onBlock: (FloatArray) -> Unit, private val onError: (
     @Volatile private var running = false
     private var worker: Thread? = null
 
+    /** Mã phiên âm thanh của AudioRecord đang chạy, để phân biệt với ứng dụng khác. */
+    @Volatile var sessionId: Int? = null
+        private set
+
     @SuppressLint("MissingPermission")
     fun start() {
         val minBytes = AudioRecord.getMinBufferSize(
@@ -39,6 +43,7 @@ class Recorder(private val onBlock: (FloatArray) -> Unit, private val onError: (
             record.release()
             error("Không mở được micro")
         }
+        sessionId = record.audioSessionId
         running = true
         worker = thread(name = "recorder") {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
@@ -64,6 +69,7 @@ class Recorder(private val onBlock: (FloatArray) -> Unit, private val onError: (
         running = false
         worker?.join()
         worker = null
+        sessionId = null
     }
 
     private companion object {

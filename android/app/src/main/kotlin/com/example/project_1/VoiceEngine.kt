@@ -463,6 +463,13 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         conversation = blocks
         this.selfTest = test
         phase = ""
+        micYielded = false
+        if (test == null) {
+            arbiter = MicArbiter(context, { recorder?.sessionId }, { yieldMic(blocks) }, { reclaimMic(blocks) })
+                .also { it.start() }
+        }
+        serviceOn = true
+        ConversationService.start(context)
         setState(State.CONVERSING)
         emitPhase()
         submit {
@@ -484,10 +491,16 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
                     thread(name = "selftest-source") { test.feed(blocks, helper, END) { listening } }
                 } else {
                     warn(null)
-                    startRecorder(blocks::put)
+                    openMic(blocks)
                 }
                 converse(blocks, embedding, model, silenceMs, asr)
             } finally {
+                arbiter?.stop()
+                arbiter = null
+                micYielded = false
+                serviceOn = false
+                ConversationService.stop(context)
+                Notices.clearAll(context)
                 stopRecorder()
                 test?.cancelled = true
                 this.selfTest = null
@@ -521,7 +534,50 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         if (state != State.CONVERSING || conversation !== blocks || listening) return
         blocks.put(PAUSE) // báo luồng xử lý xóa trạng thái câu cũ trước khi nghe tiếp
         listening = true
-        if (selfTest == null) startRecorder(blocks::put)
+        openMic(blocks)
+    }
+
+    // ---- Nhường micro cho ứng dụng khác ----
+
+    private var arbiter: MicArbiter? = null
+    /** Foreground service (thông báo cố định) đang chạy. */
+    @Volatile private var serviceOn = false
+    @Volatile private var micYielded = false
+
+    /** Mở micro, trừ khi ứng dụng khác đang dùng (khi đó nhường luôn). */
+    private fun openMic(blocks: LinkedBlockingQueue<FloatArray>) {
+        if (selfTest != null || micYielded) return
+        if (arbiter?.yieldIfBusy() == true) return
+        startRecorder(blocks::put)
+    }
+
+    /** Ứng dụng khác cần micro: tắt micro của mình, bỏ câu đang nói dở, báo cho người dùng. */
+    private fun yieldMic(blocks: LinkedBlockingQueue<FloatArray>) {
+        if (micYielded) return
+        micYielded = true
+        stopRecorder()
+        blocks.put(YIELD)
+        phase = ""
+        emitPhase()
+        Notices.alert(
+            context,
+            "Đã nhường micro",
+            "Ứng dụng khác đang dùng micro. Trò chuyện tạm ngừng nghe và sẽ tự tiếp tục khi micro rảnh.",
+        )
+    }
+
+    /** Micro rảnh trở lại: mở lại (nếu đang tới lượt nghe) và báo cho người dùng. */
+    private fun reclaimMic(blocks: LinkedBlockingQueue<FloatArray>) {
+        if (!micYielded) return
+        micYielded = false
+        if (state != State.CONVERSING || conversation !== blocks) return
+        if (listening) {
+            blocks.put(PAUSE)
+            openMic(blocks)
+        }
+        phase = ""
+        emitPhase()
+        Notices.alert(context, "Đã lấy lại micro", "Micro đã rảnh, tiếp tục trò chuyện.")
     }
 
     fun stopConversation() {
@@ -543,10 +599,21 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             helper.working -> "thinking"
             else -> "listening"
         }
-        val key = "$next/${helper.paused}"
+        val key = "$next/${helper.paused}/$micYielded"
         if (key == phase) return
         phase = key
-        emit(mapOf("type" to "phase", "value" to next, "paused" to helper.paused))
+        emit(mapOf("type" to "phase", "value" to next, "paused" to helper.paused, "micYielded" to micYielded))
+        if (serviceOn) Notices.updateStatus(
+            context,
+            when {
+                micYielded -> "Đã nhường micro cho ứng dụng khác, sẽ tự tiếp tục"
+                helper.paused -> "Tạm dừng. Gọi \"Duy\" để tiếp tục"
+                next == "speaking" -> "Đang đọc câu trả lời"
+                next == "hearing" -> "Bạn đang nói…"
+                next == "thinking" -> "Đang nghĩ…"
+                else -> "Đang nghe"
+            },
+        )
     }
 
     /**
@@ -576,8 +643,9 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         while (true) {
             val block = blocks.take()
             if (block === END) break
-            if (block === PAUSE) {
-                segmenter.reset(asr::push)
+            if (block === PAUSE || block === YIELD) {
+                // YIELD: micro bị lấy giữa chừng, câu đang nói dở không đủ nên bỏ.
+                segmenter.reset(discard = block === YIELD, out = asr::push)
                 frames = FloatArray(0)
                 separator = StreamingSeparator(store, "separator_$model.onnx", embedding)
                 vad = SileroVad(store)
@@ -631,7 +699,6 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         emit(mapOf("type" to "playbackDone"))
         when (state) {
             State.RECORDING -> finishTake()
-            State.CONVERSING -> stopConversation()
             State.DEMO -> demoCancelled = true
             State.ENROLLING -> {
                 stopRecorder()
@@ -682,6 +749,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         const val RESUME_DELAY_MS = 250L
         const val KEEP_ALIVE_MINUTES = 4L
         val PAUSE = FloatArray(0)
+        val YIELD = FloatArray(0)
         const val LAG_BLOCKS = 4
         const val KEY = "api_key"
         const val MODEL = "model"
