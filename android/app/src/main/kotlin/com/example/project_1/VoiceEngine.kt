@@ -560,13 +560,13 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         return GeminiClient(key, models)
     }
 
-    private fun explain(word: String?, sentence: String): Pair<String, String> {
-        val client = explainClient() ?: return "" to ""
+    private fun explain(word: String?, sentence: String): Triple<String, String, String> {
+        val client = explainClient() ?: return Triple("", "", "")
         return try {
             client.explain(word, sentence)
         } catch (e: Exception) {
             Log.w(TAG, "Không tra được nghĩa: ${e.message}")
-            "" to ""
+            Triple("", "", "")
         } finally {
             client.close()
         }
@@ -579,8 +579,8 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
                 val clean = com.example.project_1.learning.LearningBook.cleanWord(word)
                 require(clean.isNotEmpty()) { "Chưa chọn từ" }
                 val existing = learning.read { it.findWord(clean) }
-                val (meaning, sentenceVi) = explain(clean, sentence)
-                val result = learning.edit { it.addWord(clean, meaning, sentence, sentenceVi) }
+                val (meaning, sentenceVi, language) = explain(clean, sentence)
+                val result = learning.edit { it.addWord(clean, meaning, sentence, sentenceVi, language) }
                 Log.i(TAG, "Lưu từ $clean -> ${result.outcome} (đã có trước: ${existing != null})")
                 done(mapOf("outcome" to result.outcome.name.lowercase(), "word" to result.word.text, "meaning" to meaning), null)
             } catch (e: Exception) {
@@ -600,8 +600,8 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
                         existed++
                         continue
                     }
-                    val (_, translation) = explain(null, text)
-                    val r = learning.edit { it.addSentence(text, translation, context) }
+                    val (_, translation, language) = explain(null, text)
+                    val r = learning.edit { it.addSentence(text, translation, context, language) }
                     if (r.outcome == com.example.project_1.learning.AddSentenceOutcome.ADDED) added++ else existed++
                 }
                 done(mapOf("added" to added, "existed" to existed), null)

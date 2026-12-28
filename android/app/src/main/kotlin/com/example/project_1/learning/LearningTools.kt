@@ -17,13 +17,14 @@ class LearningTools(
     fun declarations(): List<JSONObject> = listOf(
         tool(
             ADD_WORD,
-            "Thêm MỘT từ (hoặc cụm từ) tiếng Anh vào danh sách từ cần học. Chỉ gọi khi đã biết chắc từ nào: " +
-                "lấy đúng nguyên văn từ trong câu đã xuất hiện ở cuộc trò chuyện (ví dụ người dùng nói 'từ có nghĩa đằng ấy' " +
+            "Thêm MỘT từ (hoặc cụm từ) của ngôn ngữ người dùng đang học (bất kỳ thứ tiếng nào: Anh, Nhật, Pháp, Trung...) " +
+                "vào danh sách từ cần học. Chỉ gọi khi đã biết chắc từ nào: lấy đúng nguyên văn từ trong câu đã xuất hiện ở cuộc trò chuyện (ví dụ người dùng nói 'từ có nghĩa đằng ấy' " +
                 "trong câu 'Hello there!' thì word là 'there'). Không chắc thì hỏi lại người dùng, không gọi.",
             mapOf(
-                "word" to str("Từ tiếng Anh, đúng như trong câu."),
+                "word" to str("Từ đúng nguyên văn như trong câu, giữ chữ viết gốc (ví dụ there, こんにちは, bonjour)."),
                 "meaning_vi" to str("Nghĩa tiếng Việt của từ theo đúng ngữ cảnh câu."),
-                "example_sentence" to str("Câu tiếng Anh chứa từ đó (câu gốc trong cuộc trò chuyện)."),
+                "example_sentence" to str("Câu gốc chứa từ đó, nguyên văn như trong cuộc trò chuyện."),
+                "language" to str(LANGUAGE_HELP),
                 "example_translation_vi" to str("Nghĩa tiếng Việt của cả câu ví dụ."),
                 "user_description" to str(DESCRIPTION_HELP),
             ),
@@ -34,7 +35,8 @@ class LearningTools(
             "Thêm MỘT câu vào danh sách câu cần học. Chỉ gọi khi biết chắc câu nào (ví dụ 'câu có nghĩa chào đằng ấy' " +
                 "là 'Hello there!'). Lấy đúng nguyên văn câu. Không chắc thì hỏi lại, không gọi.",
             mapOf(
-                "sentence" to str("Câu nguyên văn (thường là tiếng Anh)."),
+                "sentence" to str("Câu nguyên văn, giữ chữ viết gốc."),
+                "language" to str(LANGUAGE_HELP),
                 "translation_vi" to str("Nghĩa tiếng Việt của câu."),
                 "user_description" to str(DESCRIPTION_HELP),
             ),
@@ -57,8 +59,7 @@ class LearningTools(
     fun practiceInstruction(words: List<Word>): String? {
         if (words.isEmpty()) return null
         val list = words.joinToString(", ") { "\"${it.text}\"" }
-        return "TỪ VỰNG LUYỆN TẬP cho lượt này: $list. Nếu bạn trả lời bằng tiếng Anh và hợp với nội dung, " +
-            "hãy dùng tự nhiên một vài từ trong số này. Nếu không hợp thì bỏ qua, tuyệt đối không nhồi ép, không giải thích là đang luyện từ."
+        return "Từ luyện tập: $list. Dùng tự nhiên nếu hợp, không nhồi ép."
     }
 
     /** Thực thi một lệnh; luôn trả JSON có "ok" để Gemini biết thành công hay cần hỏi lại. */
@@ -119,7 +120,7 @@ class LearningTools(
             if (actual.isNotBlank()) meaning = actual
         }
         val result = store.edit {
-            it.addWord(word, meaning, example, args.optString("example_translation_vi"))
+            it.addWord(word, meaning, example, args.optString("example_translation_vi"), args.optString("language"))
         }
         val (code, message) = when (result.outcome) {
             AddWordOutcome.ADDED -> "added" to "Đã lưu từ \"${result.word.text}\" vào Từ cần học"
@@ -144,7 +145,7 @@ class LearningTools(
             }
             if (translation.isBlank()) translation = actual
         }
-        val result = store.edit { it.addSentence(text, translation) }
+        val result = store.edit { it.addSentence(text, translation, language = args.optString("language")) }
         val added = result.outcome == AddSentenceOutcome.ADDED
         note(if (added) "Đã lưu câu \"${result.sentence.text}\" vào Câu cần học" else "Câu \"${result.sentence.text}\" đã có trong kho")
         return JSONObject().put("ok", true).put("result", if (added) "added" else "already_saved")
@@ -204,18 +205,17 @@ class LearningTools(
         const val LIST = "list_learning_items"
         const val WORD_INFO = "get_word_info"
 
+        private const val LANGUAGE_HELP = "Mã ngôn ngữ BCP-47 của từ/câu này, ví dụ en, ja, fr, zh, ko. Dùng để phát âm đúng."
+
         private const val DESCRIPTION_HELP =
             "Nguyên văn cách người dùng nhắc tới mục này, ví dụ 'từ có nghĩa đằng ấy', 'câu vừa rồi', 'từ này'. " +
                 "Nếu người dùng nói thẳng từ/câu thì ghi chính nó."
 
         /** Phần hướng dẫn thêm vào System Instruction để Gemini biết cách dùng Kho học tập. */
         const val SYSTEM_GUIDE =
-            "KHO HỌC TẬP: người dùng đang học tiếng Anh. Họ có thể nhờ lưu từ, lưu câu, xóa, đánh dấu đã học, " +
-                "xem danh sách, hỏi nghĩa, nói tự nhiên không theo mẫu cố định. Dùng các tool *_learn, mark_word_learned, " +
-                "relearn_word, list_learning_items, get_word_info để thao tác; KHÔNG được nói là đã lưu/xóa nếu chưa gọi tool " +
-                "hoặc tool trả ok=false. Xác định đúng từ/câu từ ngữ cảnh hội thoại (người dùng có thể mô tả bằng nghĩa tiếng Việt, " +
-                "ví dụ 'từ có nghĩa đằng ấy', 'câu vừa rồi', 'từ này'). Nếu có nhiều khả năng hoặc chưa rõ, hãy hỏi lại ngắn gọn " +
-                "trước, tuyệt đối không đoán. Luôn điền user_description. Nếu tool trả ok=false (ví dụ meaning_mismatch) thì nói rõ lý do và hỏi lại, không gọi lại với từ khác khi chưa hỏi. Sau khi tool chạy, báo kết quả cho người dùng thật ngắn bằng ngôn ngữ họ đang dùng."
+            "Kho học tập: dùng các lệnh Kho học tập khi người dùng nhờ lưu, xóa, xem từ hoặc câu. " +
+                "Không được nói \"đã lưu/xóa\" nếu chưa gọi lệnh. " +
+                "Xác định từ/câu theo ngữ cảnh; chưa rõ thì hỏi lại, không đoán. Luôn điền user_description."
 
         private fun str(description: String) = JSONObject().put("type", "string").put("description", description)
 

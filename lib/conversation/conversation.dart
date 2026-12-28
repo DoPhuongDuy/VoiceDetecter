@@ -275,7 +275,8 @@ class ConversationController extends ChangeNotifier {
       'model': SeparatorModel.int8.name,
       'silenceMs': silenceMs,
       'selfTest': selfTest,
-      'sendAudio': sendAudio, 'script': script,
+      'sendAudio': sendAudio,
+      'script': script,
     });
   }
 

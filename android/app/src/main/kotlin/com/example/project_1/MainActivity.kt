@@ -99,6 +99,7 @@ class MainActivity : FlutterActivity() {
             "learningUpdateSentence" -> voice.learningUpdateSentence(id(call), call.argument<String>("text")!!, call.argument<String>("translation") ?: "")
             "learningDeleteSentence" -> voice.learningDeleteSentence(id(call))
             "learningSetSettings" -> voice.learningSetSettings(call.argument<Int>("wordsPerReply") ?: 2, call.argument<Int>("usesToLearn") ?: 3)
+            "segmentWords" -> return result.success(com.example.project_1.learning.WordSegmenter.split(call.argument<String>("text") ?: ""))
             "speakText" -> voice.speakText(call.argument<String>("text")!!, call.argument<String>("language") ?: "en")
             "audioFiles" -> return result.success(voice.audioFileList())
             "playFile" -> voice.playFile(call.argument<String>("path")!!)
