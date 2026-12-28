@@ -10,11 +10,11 @@ class VoiceApp extends StatelessWidget {
   const VoiceApp({super.key});
 
   static ThemeData _theme(Brightness brightness) => ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF00696E),
-          brightness: brightness,
-        ),
-      );
+    colorScheme: ColorScheme.fromSeed(
+      seedColor: const Color(0xFF00696E),
+      brightness: brightness,
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {

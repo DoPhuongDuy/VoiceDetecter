@@ -1,0 +1,391 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+import '../storage/test_data.dart';
+
+enum EngineState { idle, enrolling, recording, demo, conversing, processing }
+
+/// Một luồng sự kiện dùng chung cho mọi màn hình, vì phía Android chỉ giữ một người nghe.
+final Stream<Object?> voiceEvents = const EventChannel('voice_extractor/events')
+    .receiveBroadcastStream();
+
+enum SeparatorModel { int8, fp32 }
+
+class SeparationResult {
+  SeparationResult.fromMap(Map<Object?, Object?> m)
+    : seconds = _d(m['seconds'])!,
+      realTimeFactor = _d(m['rtf'])!,
+      latencyMs = (m['latencyMs']! as num).toInt(),
+      liveDelayMs = (m['liveDelayMs'] as num?)?.toInt(),
+      similarityBefore = _d(m['similarityBefore']),
+      similarityAfter = _d(m['similarityAfter']),
+      sdrBefore = _d(m['sdrBefore']),
+      sdrAfter = _d(m['sdrAfter']),
+      profileName = (m['profile'] as Map?)?['name'] as String?,
+      profileLabel = (m['profile'] as Map?)?['label'] as String?,
+      source = m['source'] as String?,
+      sessionId = m['sessionId'] as String?,
+      mismatch = m['mismatch'] as bool? ?? false,
+      matches = [
+        for (final x in (m['matches'] as List?) ?? const [])
+          SpeakerMatch.fromMap(x as Map<Object?, Object?>),
+      ],
+      originalWave = [
+        for (final v in m['originalWave']! as List) (v as num).toDouble(),
+      ],
+      separatedWave = [
+        for (final v in m['separatedWave']! as List) (v as num).toDouble(),
+      ];
+
+  static double? _d(Object? v) => (v as num?)?.toDouble();
+
+  final double seconds;
+
+  /// Thời gian xử lý chia cho thời lượng âm thanh; dưới 1 là kịp thời gian thực.
+  final double realTimeFactor;
+  final int latencyMs;
+
+  /// 95% thời gian chạy trực tiếp, tiếng ra không trễ hơn mức này.
+  final int? liveDelayMs;
+
+  /// Độ giống với giọng đã đăng ký; null khi đoạn đó gần như không có tiếng.
+  final double? similarityBefore;
+  final double? similarityAfter;
+
+  /// Chỉ có với mẫu dựng sẵn, vì cần bản gốc sạch để so.
+  final double? sdrBefore;
+  final double? sdrAfter;
+
+  /// Mẫu giọng đã dùng để tách.
+  final String? profileName;
+  final String? profileLabel;
+  final String? source;
+  final String? sessionId;
+
+  /// Kết quả giống từng mẫu giọng tới đâu, giống nhất đứng đầu.
+  final List<SpeakerMatch> matches;
+
+  /// Kết quả giống người khác hơn người đã chọn: có thể tách nhầm người.
+  final bool mismatch;
+  final List<double> originalWave;
+  final List<double> separatedWave;
+}
+
+/// Sóng âm của vài giây gần nhất trong lúc đang tách trực tiếp.
+class LiveView {
+  static const points = 160;
+
+  List<double> original = List.filled(points, 0);
+  List<double> separated = List.filled(points, 0);
+  int? delayMs;
+  bool audible = false;
+
+  static List<double> _scroll(List<double> old, List<double> added) {
+    final all = [...old, ...added];
+    return all.sublist(all.length - points);
+  }
+
+  void add(Map<Object?, Object?> e) {
+    original = _scroll(original, (e['original']! as List).cast<double>());
+    separated = _scroll(separated, (e['separated']! as List).cast<double>());
+    delayMs = e['delayMs']! as int;
+    audible = e['audible']! as bool;
+  }
+}
+
+/// Cầu nối tới phần Kotlin và trạng thái cho giao diện.
+class VoiceEngine extends ChangeNotifier {
+  VoiceEngine() {
+    _events = voiceEvents.listen(
+      _onEvent,
+      onError: (Object e) => _setError('$e'),
+    );
+    unawaited(_loadEnrollment());
+  }
+
+  static const enrollSeconds = 12;
+  static const maxTakeSeconds = 60;
+  static const _channel = MethodChannel('voice_extractor');
+
+  late final StreamSubscription<Object?> _events;
+  Timer? _ticker;
+
+  EngineState state = EngineState.idle;
+  SeparatorModel model = SeparatorModel.int8;
+  bool enrolled = false;
+  double level = 0;
+  int elapsed = 0;
+  bool playing = false;
+  bool listenLive = true;
+  LiveView live = LiveView();
+  bool listeningToSeparated = true;
+  double position = 0;
+  SeparationResult? result;
+  String? error;
+
+  /// Cảnh báo của phần tách âm (mẫu quá giống nhau, tách nhầm người).
+  String? warning;
+
+  /// Các mẫu giọng đã lưu và mẫu đang chọn.
+  List<VoiceProfile> profiles = const [];
+  String? selectedProfileId;
+
+  /// Các phiên test đã lưu, mới nhất trước.
+  List<SavedSession> sessions = const [];
+
+  /// Thư mục chứa dữ liệu test trên máy (để chép ra máy tính).
+  String? testDataDir;
+
+  /// Tệp đang được phát (bản đăng ký hoặc tệp trong trang Tệp âm thanh).
+  String? playingFile;
+
+  /// Demo dựng sẵn: tách giọng nam (male) hay giọng nữ (female).
+  String demoVoice = 'male';
+
+  VoiceProfile? get selectedProfile =>
+      profiles.where((p) => p.id == selectedProfileId).firstOrNull;
+
+  bool get busy => state != EngineState.idle;
+
+  Future<void> _loadEnrollment() async {
+    enrolled = await _channel.invokeMethod<bool>('isEnrolled') ?? false;
+    _applyProfiles(await _channel.invokeMapMethod<String, Object?>('profiles'));
+    testDataDir = await _channel.invokeMethod<String>('testDataDir');
+    await refreshSessions();
+    notifyListeners();
+    await _call('prepare', {'model': model.name});
+  }
+
+  void _applyProfiles(Map<Object?, Object?>? m) {
+    if (m == null) return;
+    selectedProfileId = m['selectedId'] as String?;
+    profiles = [
+      for (final p in m['profiles']! as List)
+        VoiceProfile.fromMap(p as Map<Object?, Object?>),
+    ];
+  }
+
+  Future<void> refreshSessions() async {
+    final list =
+        await _channel.invokeListMethod<Object?>('listSessions') ?? const [];
+    sessions = [
+      for (final s in list) SavedSession.fromMap(s! as Map<Object?, Object?>),
+    ];
+    notifyListeners();
+  }
+
+  void _setError(String? message) {
+    error = message;
+    notifyListeners();
+  }
+
+  void _onEvent(Object? event) {
+    final e = event! as Map<Object?, Object?>;
+    switch (e['type']) {
+      case 'state':
+        final next = EngineState.values.byName(e['value']! as String);
+        if (next == EngineState.recording || next == EngineState.demo)
+          live = LiveView();
+        state = next;
+        enrolled = e['enrolled']! as bool;
+        level = 0;
+        _restartTicker();
+      case 'live':
+        live.add(e);
+      case 'level':
+        level = e['value']! as double;
+      case 'position':
+        if (!playing) return;
+        position = e['value']! as double;
+      case 'playbackDone':
+        playing = false;
+        position = 0;
+      case 'result':
+        result = SeparationResult.fromMap(e);
+        unawaited(refreshSessions());
+        listeningToSeparated = true;
+        position = 0;
+      case 'error':
+        error = e['message'] as String?;
+      case 'separationWarning':
+        warning = e['message'] as String?;
+      case 'profiles':
+        _applyProfiles(e);
+      case 'filePlayback':
+        final path = e['path'] as String?;
+        if (e['playing'] == true) {
+          playingFile = path;
+        } else if (playingFile == path) {
+          playingFile = null;
+        }
+    }
+    notifyListeners();
+  }
+
+  void _restartTicker() {
+    _ticker?.cancel();
+    _ticker = null;
+    elapsed = 0;
+    final limit = switch (state) {
+      EngineState.enrolling => enrollSeconds,
+      EngineState.recording => maxTakeSeconds,
+      _ => null,
+    };
+    if (limit == null) return;
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      elapsed++;
+      notifyListeners();
+      if (elapsed >= limit) {
+        unawaited(
+          state == EngineState.enrolling ? finishEnroll() : finishTake(),
+        );
+      }
+    });
+  }
+
+  Future<void> _call(String method, [Map<String, Object?>? args]) async {
+    error = null;
+    try {
+      await _channel.invokeMethod<void>(method, args);
+    } on PlatformException catch (e) {
+      _setError(e.message ?? e.code);
+    }
+  }
+
+  Future<void> _withMicrophone(Future<void> Function() action) async {
+    if (await _channel.invokeMethod<bool>('requestMicrophone') ?? false) {
+      _markStopped();
+      await action();
+    } else {
+      _setError(
+        'Cần quyền micro để thu âm. Bật quyền này trong phần cài đặt của app.',
+      );
+    }
+  }
+
+  void _markStopped() {
+    playing = false;
+    position = 0;
+  }
+
+  /// Đăng ký một mẫu mới cho [name]; mẫu cũ (của người này hay người khác) vẫn giữ.
+  Future<void> startEnroll(String name) {
+    warning = null;
+    return _withMicrophone(() => _call('startEnroll', {'name': name}));
+  }
+
+  Future<void> selectProfile(String id) => _call('selectProfile', {'id': id});
+
+  Future<void> deleteProfile(String id) => _call('deleteProfile', {'id': id});
+
+  /// Mở lại một phiên đã lưu để nghe A/B và xem lại kết quả.
+  Future<void> openSession(String id) {
+    _markStopped();
+    return _call('loadSession', {'id': id});
+  }
+
+  /// Tách lại âm thanh gốc của một phiên với mẫu giọng đang chọn (tạo phiên mới).
+  Future<void> replaySession(String id) {
+    _markStopped();
+    warning = null;
+    return _call('replaySession', {'id': id, 'model': model.name});
+  }
+
+  Future<void> deleteSession(String id) async {
+    await _call('deleteSession', {'id': id});
+    await refreshSessions();
+  }
+
+  /// Nghe / dừng một tệp đã lưu.
+  Future<void> toggleFile(String path) async {
+    if (playingFile == path) {
+      await _call('stopFile');
+    } else {
+      _markStopped();
+      await _call('playFile', {'path': path});
+    }
+  }
+
+  Future<List<AudioFile>> audioFiles() async {
+    final list =
+        await _channel.invokeListMethod<Object?>('audioFiles') ?? const [];
+    return [
+      for (final f in list) AudioFile.fromMap(f! as Map<Object?, Object?>),
+    ];
+  }
+
+  /// Gửi tệp qua ứng dụng khác; [wholeSession] gửi cả bản gốc, bản đã tách và meta.json của phiên.
+  Future<void> shareFile(String path, {bool wholeSession = false}) =>
+      _call('shareFile', {'path': path, 'wholeSession': wholeSession});
+
+  Future<void> openFile(String path) => _call('openFile', {'path': path});
+
+  void setDemoVoice(String value) {
+    demoVoice = value;
+    notifyListeners();
+  }
+
+  Future<void> finishEnroll() => _call('finishEnroll');
+
+  Future<void> forgetVoice() => _call('forgetVoice');
+
+  Future<void> startTake() {
+    warning = null;
+    return _startTake();
+  }
+
+  Future<void> _startTake() => _withMicrophone(
+    () => _call('startTake', {'model': model.name, 'listen': listenLive}),
+  );
+
+  Future<void> finishTake() => _call('finishTake');
+
+  Future<void> runDemo() {
+    _markStopped();
+    warning = null;
+    return _call('runDemo', {
+      'model': model.name,
+      'listen': listenLive,
+      'voice': demoVoice,
+    });
+  }
+
+  void selectModel(SeparatorModel value) {
+    model = value;
+    notifyListeners();
+    unawaited(_call('prepare', {'model': value.name}));
+  }
+
+  void setListenLive({required bool value}) {
+    listenLive = value;
+    notifyListeners();
+  }
+
+  Future<void> selectTrack({required bool separated}) async {
+    listeningToSeparated = separated;
+    notifyListeners();
+    if (playing) await _call('play', {'separated': separated});
+  }
+
+  Future<void> togglePlayback() async {
+    if (playing) {
+      _markStopped();
+      notifyListeners();
+      await _call('stopPlayback');
+    } else {
+      playing = true;
+      notifyListeners();
+      await _call('play', {'separated': listeningToSeparated});
+      if (error != null) playing = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    unawaited(_events.cancel());
+    super.dispose();
+  }
+}

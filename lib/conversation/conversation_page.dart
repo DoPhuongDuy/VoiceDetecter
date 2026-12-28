@@ -50,7 +50,8 @@ class _ConversationPageState extends State<ConversationPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      if (chat.error case final message?) _Banner(message, error: true),
+                      if (chat.error case final message?)
+                        _Banner(message, error: true),
                       if (chat.warning case final message?) _Banner(message),
                       if (!chat.running) _KeyCard(chat),
                       if (chat.hasKey) _LinkStatus(chat),
@@ -89,7 +90,9 @@ class _Banner extends StatelessWidget {
       ),
       child: Text(
         message,
-        style: TextStyle(color: error ? colors.onErrorContainer : colors.onSecondaryContainer),
+        style: TextStyle(
+          color: error ? colors.onErrorContainer : colors.onSecondaryContainer,
+        ),
       ),
     );
   }
@@ -148,7 +151,10 @@ class _KeyCardState extends State<_KeyCard> {
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
               if (_editing)
-                TextButton(onPressed: () => setState(() => _editing = false), child: const Text('Hủy')),
+                TextButton(
+                  onPressed: () => setState(() => _editing = false),
+                  child: const Text('Hủy'),
+                ),
               FilledButton(
                 onPressed: chat.saving ? null : _save,
                 child: Text(chat.saving ? 'Đang kiểm tra…' : 'Lưu key'),
@@ -164,8 +170,16 @@ class _KeyCardState extends State<_KeyCard> {
       children: [
         Row(
           children: [
-            Expanded(child: Text('Gemini key •••• ${chat.keyHint}', style: theme.textTheme.bodyLarge)),
-            TextButton(onPressed: () => setState(() => _editing = true), child: const Text('Đổi')),
+            Expanded(
+              child: Text(
+                'Gemini key •••• ${chat.keyHint}',
+                style: theme.textTheme.bodyLarge,
+              ),
+            ),
+            TextButton(
+              onPressed: () => setState(() => _editing = true),
+              child: const Text('Đổi'),
+            ),
             TextButton(onPressed: chat.forgetKey, child: const Text('Xóa')),
           ],
         ),
@@ -173,8 +187,14 @@ class _KeyCardState extends State<_KeyCard> {
           DropdownButtonFormField<String>(
             initialValue: chat.models.contains(chat.model) ? chat.model : null,
             isExpanded: true,
-            decoration: const InputDecoration(labelText: 'Model', border: OutlineInputBorder()),
-            items: [for (final m in chat.models) DropdownMenuItem(value: m, child: Text(m))],
+            decoration: const InputDecoration(
+              labelText: 'Model',
+              border: OutlineInputBorder(),
+            ),
+            items: [
+              for (final m in chat.models)
+                DropdownMenuItem(value: m, child: Text(m)),
+            ],
             onChanged: chat.saving ? null : (m) => chat.save(model: m),
           ),
         const SizedBox(height: 12),
@@ -194,7 +214,10 @@ class _LinkStatus extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final (Widget icon, String text) = switch (chat.link) {
       ChatLink.connecting => (
-        const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+        const SizedBox.square(
+          dimension: 18,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
         'Đang kết nối và nạp model…',
       ),
       ChatLink.ready => (
@@ -205,7 +228,10 @@ class _LinkStatus extends StatelessWidget {
         Icon(Icons.cloud_off, color: colors.error, size: 20),
         'Chưa kết nối được: ${chat.linkMessage ?? 'lỗi mạng'}',
       ),
-      ChatLink.none => (Icon(Icons.cloud_outlined, color: colors.outline, size: 20), 'Chưa kết nối'),
+      ChatLink.none => (
+        Icon(Icons.cloud_outlined, color: colors.outline, size: 20),
+        'Chưa kết nối',
+      ),
     };
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
@@ -215,7 +241,10 @@ class _LinkStatus extends StatelessWidget {
           const SizedBox(width: 8),
           Expanded(child: Text(text)),
           if (chat.link == ChatLink.failed || chat.link == ChatLink.none)
-            TextButton(onPressed: () => chat.connect(force: true), child: const Text('Thử lại')),
+            TextButton(
+              onPressed: () => chat.connect(force: true),
+              child: const Text('Thử lại'),
+            ),
         ],
       ),
     );
@@ -264,8 +293,16 @@ class _SendMode extends StatelessWidget {
   Widget build(BuildContext context) {
     return SegmentedButton<bool>(
       segments: const [
-        ButtonSegment(value: false, icon: Icon(Icons.short_text), label: Text('Gửi văn bản')),
-        ButtonSegment(value: true, icon: Icon(Icons.mic), label: Text('Gửi giọng nói')),
+        ButtonSegment(
+          value: false,
+          icon: Icon(Icons.short_text),
+          label: Text('Gửi văn bản'),
+        ),
+        ButtonSegment(
+          value: true,
+          icon: Icon(Icons.mic),
+          label: Text('Gửi giọng nói'),
+        ),
       ],
       selected: {chat.sendAudio},
       onSelectionChanged: (s) => chat.setSendAudio(s.first),
@@ -285,7 +322,8 @@ class _Controls extends StatelessWidget {
       ConversationPhase.thinking => 'Đang chép lời và nghĩ…',
       ConversationPhase.speaking => 'Đang đọc trả lời',
     };
-    if (chat.micYielded) return 'Đã nhường micro cho ứng dụng khác. Sẽ tự tiếp tục khi micro rảnh.';
+    if (chat.micYielded)
+      return 'Đã nhường micro cho ứng dụng khác. Sẽ tự tiếp tục khi micro rảnh.';
     return chat.paused ? 'Tạm dừng. Gọi "Duy" để tiếp tục. ($what)' : what;
   }
 
@@ -331,8 +369,12 @@ class _Controls extends StatelessWidget {
             Text(blocker, textAlign: TextAlign.center),
           ],
           TextButton(
-            onPressed: chat.connected && !chat.busyElsewhere ? () => chat.start(selfTest: true) : null,
-            child: const Text('Tự kiểm tra bằng giọng máy đọc (không cần micro)'),
+            onPressed: chat.connected && !chat.busyElsewhere
+                ? () => chat.start(selfTest: true)
+                : null,
+            child: const Text(
+              'Tự kiểm tra bằng giọng máy đọc (không cần micro)',
+            ),
           ),
         ],
       );
@@ -343,11 +385,20 @@ class _Controls extends StatelessWidget {
         Row(
           children: [
             Icon(
-              chat.micYielded ? Icons.mic_off : (chat.paused ? Icons.pause_circle : Icons.graphic_eq),
-              color: chat.micYielded ? colors.error : (chat.paused ? colors.outline : colors.primary),
+              chat.micYielded
+                  ? Icons.mic_off
+                  : (chat.paused ? Icons.pause_circle : Icons.graphic_eq),
+              color: chat.micYielded
+                  ? colors.error
+                  : (chat.paused ? colors.outline : colors.primary),
             ),
             const SizedBox(width: 8),
-            Expanded(child: Text(_status(chat), style: Theme.of(context).textTheme.titleMedium)),
+            Expanded(
+              child: Text(
+                _status(chat),
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
           ],
         ),
         const SizedBox(height: 8),
@@ -364,7 +415,8 @@ class _Controls extends StatelessWidget {
           const SizedBox(height: 12),
           Text(
             chat.partial,
-            style: Theme.of(context).textTheme.bodyLarge?.copyWith(fontStyle: FontStyle.italic),
+            style: Theme.of(context).textTheme.bodyLarge
+                ?.copyWith(fontStyle: FontStyle.italic),
           ),
         ],
         const SizedBox(height: 12),
@@ -406,7 +458,9 @@ class _Transcript extends StatelessWidget {
           child: Text(
             'Nói một câu rồi ngừng, app sẽ tự gửi. Nói "tạm dừng" để nghỉ, gọi "Duy" để tiếp tục.',
             textAlign: TextAlign.center,
-            style: theme.textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant),
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: colors.onSurfaceVariant,
+            ),
           ),
         ),
       );
@@ -418,16 +472,25 @@ class _Transcript extends StatelessWidget {
       itemBuilder: (context, i) {
         final m = messages[messages.length - 1 - i];
         final background = m.fromUser
-            ? (m.sent ? colors.primaryContainer : colors.surfaceContainerHighest)
+            ? (m.sent
+                  ? colors.primaryContainer
+                  : colors.surfaceContainerHighest)
             : colors.surfaceContainer;
-        final foreground = m.fromUser && m.sent ? colors.onPrimaryContainer : colors.onSurface;
+        final foreground = m.fromUser && m.sent
+            ? colors.onPrimaryContainer
+            : colors.onSurface;
         return Align(
           alignment: m.fromUser ? Alignment.centerRight : Alignment.centerLeft,
           child: Container(
             margin: const EdgeInsets.symmetric(vertical: 4),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.8),
-            decoration: BoxDecoration(color: background, borderRadius: BorderRadius.circular(16)),
+            constraints: BoxConstraints(
+              maxWidth: MediaQuery.sizeOf(context).width * 0.8,
+            ),
+            decoration: BoxDecoration(
+              color: background,
+              borderRadius: BorderRadius.circular(16),
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -437,7 +500,9 @@ class _Transcript extends StatelessWidget {
                     padding: const EdgeInsets.only(top: 4),
                     child: Text(
                       note,
-                      style: theme.textTheme.labelSmall?.copyWith(color: colors.onSurfaceVariant),
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: colors.onSurfaceVariant,
+                      ),
                     ),
                   ),
               ],

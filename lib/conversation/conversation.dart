@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-import 'voice_engine.dart';
+import '../separation/voice_engine.dart';
 
 /// Trạng thái kết nối chat (dựng khi mở tab Trò chuyện, giữ tới khi thoát app).
 enum ChatLink { none, connecting, ready, failed }
@@ -40,7 +40,10 @@ class ChatMessage {
 /// Trạng thái màn hình trò chuyện.
 class ConversationController extends ChangeNotifier {
   ConversationController() {
-    _events = voiceEvents.listen(_onEvent, onError: (Object e) => _setError('$e'));
+    _events = voiceEvents.listen(
+      _onEvent,
+      onError: (Object e) => _setError('$e'),
+    );
     unawaited(_load());
   }
 
@@ -102,8 +105,12 @@ class ConversationController extends ChangeNotifier {
   Future<void> _load() async {
     try {
       enrolled = await _channel.invokeMethod<bool>('isEnrolled') ?? false;
-      _applyStatus(await _channel.invokeMapMethod<String, Object?>('geminiStatus'));
-      final link = await _channel.invokeMapMethod<String, Object?>('chatStatus');
+      _applyStatus(
+        await _channel.invokeMapMethod<String, Object?>('geminiStatus'),
+      );
+      final link = await _channel.invokeMapMethod<String, Object?>(
+        'chatStatus',
+      );
       if (link != null) _applyLink(link);
       if (_wantConnection) unawaited(connect());
     } on PlatformException catch (e) {
@@ -194,7 +201,10 @@ class ConversationController extends ChangeNotifier {
     notifyListeners();
     try {
       _applyStatus(
-        await _channel.invokeMapMethod<String, Object?>('saveGemini', {'key': key, 'model': model}),
+        await _channel.invokeMapMethod<String, Object?>('saveGemini', {
+          'key': key,
+          'model': model,
+        }),
       );
     } on PlatformException catch (e) {
       error = e.message;
@@ -219,7 +229,8 @@ class ConversationController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> saveSpeechRate() => _call('setSpeechRate', {'value': speechRate});
+  Future<void> saveSpeechRate() =>
+      _call('setSpeechRate', {'value': speechRate});
 
   void setSilence(int value) {
     silenceMs = value;
@@ -228,8 +239,11 @@ class ConversationController extends ChangeNotifier {
 
   /// [selfTest]: máy tự đọc câu thử thay cho micro, để kiểm tra cả chuỗi xử lý.
   Future<void> start({bool selfTest = false}) async {
-    if (!selfTest && !(await _channel.invokeMethod<bool>('requestMicrophone') ?? false)) {
-      _setError('Cần quyền micro để trò chuyện. Bật quyền này trong phần cài đặt của app.');
+    if (!selfTest &&
+        !(await _channel.invokeMethod<bool>('requestMicrophone') ?? false)) {
+      _setError(
+        'Cần quyền micro để trò chuyện. Bật quyền này trong phần cài đặt của app.',
+      );
       return;
     }
     // Để thông báo khi chạy nền (nhường/lấy lại micro) hiện được; từ chối thì vẫn trò chuyện bình thường.
@@ -240,7 +254,12 @@ class ConversationController extends ChangeNotifier {
     warning = null;
     paused = false;
     phase = ConversationPhase.listening;
-    await _call('startConversation', {'model': SeparatorModel.int8.name, 'silenceMs': silenceMs, 'selfTest': selfTest, 'sendAudio': sendAudio});
+    await _call('startConversation', {
+      'model': SeparatorModel.int8.name,
+      'silenceMs': silenceMs,
+      'selfTest': selfTest,
+      'sendAudio': sendAudio,
+    });
   }
 
   Future<void> stop() => _call('stopConversation');

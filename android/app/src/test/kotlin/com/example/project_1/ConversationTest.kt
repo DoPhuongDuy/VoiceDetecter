@@ -1,5 +1,8 @@
 package com.example.project_1
 
+import com.example.project_1.conversation.*
+import com.example.project_1.separation.*
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
