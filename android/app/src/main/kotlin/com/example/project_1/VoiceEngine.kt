@@ -139,7 +139,9 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         val name = enrollName
         submit {
             val raw = samples.join()
-            val enrolled = speakers.enroll(raw)
+            val filters = filterSettings()
+            // Lọc thông cao cả lúc đăng ký (nếu bật) để embedding khớp với âm thanh lúc tách.
+            val enrolled = speakers.enroll(filters.preprocess(raw))
             val (embedding, seconds) = enrolled
             Log.i(TAG, "Đăng ký $name: %.1f s có tiếng, hai nửa giống nhau %s".format(seconds, enrolled.consistency?.let { "%.2f".format(it) } ?: "(quá ngắn để so)"))
             if (enrolled.mixed) {
@@ -152,7 +154,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
                 )
             }
             val others = profiles.list()
-            val profile = profiles.add(name, raw, seconds, embedding, "mic")
+            val profile = profiles.add(name, raw, seconds, embedding, "mic", filters.toMap())
             profiles.selectedId = profile.id
             Log.i(TAG, "Đăng ký xong và chọn ${profile.id} (${profile.name}/${profile.label}) ${profile.fingerprint}")
             // Giống mẫu của người khác quá mức: model khó phân biệt, hoặc lúc đăng ký lẫn giọng người kia.
@@ -269,7 +271,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             val female = FloatArray(male.size) { if (it < femaleRaw.size) femaleRaw[it] else 0f }
             val mixture = FloatArray(male.size) { (male[it] + female[it]) * 0.6f }
             val isMale = voice != "female"
-            val enrolled = speakers.enroll(asset(if (isMale) "enroll" else "enroll_female"))
+            val enrolled = speakers.enroll(filterSettings().preprocess(asset(if (isMale) "enroll" else "enroll_female")))
             val (embedding, seconds) = enrolled
             Log.i(TAG, "Demo $voice: hai nửa bản đăng ký giống nhau ${enrolled.consistency}")
             val profile = VoiceProfile(
@@ -309,7 +311,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
 
     /** Mẫu thử còn lại, để kết quả demo so được với cả hai giọng. */
     private fun demoProfile(voice: String, asset: (String) -> FloatArray): VoiceProfile {
-        val (embedding, seconds) = speakers.enroll(asset(if (voice == "male") "enroll" else "enroll_female"))
+        val (embedding, seconds) = speakers.enroll(filterSettings().preprocess(asset(if (voice == "male") "enroll" else "enroll_female")))
         return VoiceProfile(
             "demo_$voice", if (voice == "male") "Mẫu thử: giọng nam" else "Mẫu thử: giọng nữ",
             "demo", 0, seconds, "demo", embedding,
@@ -351,6 +353,10 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         Log.i(TAG, "Tách âm [$source] model=$model, mẫu ${profile.id} (${profile.name}/${profile.label}) ${profile.fingerprint}")
         val embedding = profile.embedding
         val separator = StreamingSeparator(store, "separator_$model.onnx", embedding)
+        val filters = filterSettings()
+        val highPass = if (filters.highPass) HighPass() else null
+        val denoiser = if (filters.rnnoise) RnNoise() else null
+        var filterNanos = 0L
         val input = Samples()
         val output = Samples()
         var busyNanos = 0L
@@ -361,8 +367,16 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             while (true) {
                 val block = blocks.take()
                 val started = System.nanoTime()
-                val voice = if (block === END) separator.finish() else separator.push(block)
-                busyNanos += System.nanoTime() - started
+                // Thông cao trước REAL-TSE; RNNoise sau REAL-TSE để dọn tiếng ồn còn sót.
+                val separatedRaw = if (block === END) separator.finish() else separator.push(highPass?.process(block) ?: block)
+                val separatedAt = System.nanoTime()
+                busyNanos += separatedAt - started
+                val voice = when {
+                    denoiser == null -> separatedRaw
+                    block === END -> denoiser.push(separatedRaw) + denoiser.finish()
+                    else -> denoiser.push(separatedRaw)
+                }
+                filterNanos += System.nanoTime() - separatedAt
                 output.add(voice)
                 if (block === END) break
                 input.add(block)
@@ -386,6 +400,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             }
         } finally {
             monitor?.stop()
+            denoiser?.close()
         }
         if (state != State.PROCESSING) setState(State.PROCESSING)
         val mix = input.join()
@@ -423,12 +438,16 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             "profile" to profile.toMap(),
             "seconds" to seconds,
             "rtf" to busyNanos / 1e9 / max(seconds, 0.001),
+            "denoiseRtf" to if (denoiser == null) null else filterNanos / 1e9 / max(seconds, 0.001),
+            "highPass" to filters.highPass,
+            "rnnoise" to filters.rnnoise,
             "latencyMs" to StreamingSeparator.LATENCY_MS,
             "liveDelayMs" to delays.sorted().getOrNull(delays.size * 95 / 100),
             "similarityBefore" to before,
             "similarityAfter" to selectedMatch?.similarity,
-            "sdrBefore" to reference?.let { AudioMath.siSdr(mix, it) },
-            "sdrAfter" to reference?.let { AudioMath.siSdr(voice, it) },
+            // Bật thông cao thì bản gốc sạch cũng qua cùng bộ lọc, để chấm SI-SDR công bằng (bộ lọc làm lệch pha vùng tần số thấp).
+            "sdrBefore" to reference?.let { AudioMath.siSdr(filters.preprocess(mix), filters.preprocess(it)) },
+            "sdrAfter" to reference?.let { AudioMath.siSdr(voice, filters.preprocess(it)) },
             "matches" to matches.map { it.toMap() },
             "mismatch" to mismatch,
         )
@@ -468,6 +487,8 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             "similarityAfter" to m.optDouble("similarityAfter").takeIf { !it.isNaN() },
             "sdrAfter" to m.optDouble("sdrAfter").takeIf { !it.isNaN() },
             "mismatch" to m.optBoolean("mismatch"),
+            "highPass" to m.optBoolean("highPass"),
+            "rnnoise" to m.optBoolean("rnnoise"),
         )
     }
 
@@ -502,6 +523,21 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         is org.json.JSONObject -> jsonToMap(value)
         is org.json.JSONArray -> (0 until value.length()).map { unwrap(value.get(it)) }
         else -> value
+    }
+
+    // ---- Bộ lọc âm thanh ----
+
+    private val audioPrefs = context.getSharedPreferences("audio", Context.MODE_PRIVATE)
+
+    /** Thông cao 80 Hz trước REAL-TSE (cả lúc đăng ký), RNNoise sau REAL-TSE. Mặc định tắt cả hai. */
+    fun filterSettings() = FilterSettings(
+        highPass = audioPrefs.getBoolean("highPass", false),
+        rnnoise = audioPrefs.getBoolean("rnnoise", false),
+    )
+
+    fun setFilters(highPass: Boolean, rnnoise: Boolean) {
+        audioPrefs.edit().putBoolean("highPass", highPass).putBoolean("rnnoise", rnnoise).apply()
+        Log.i(TAG, "Bộ lọc: thông cao=$highPass, RNNoise=$rnnoise")
     }
 
     // ---- Tệp âm thanh đã lưu ----
@@ -738,7 +774,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
                 val embedding = saved ?: run {
                     warn("Tự kiểm tra: máy đang tạo giọng đọc thử…")
                     test!!.prepare(::warn)
-                    encoder.embed(AudioMath.keepVoiced(test.enrollment))
+                    encoder.embed(AudioMath.keepVoiced(filterSettings().preprocess(test.enrollment)))
                 }
                 val rec = recognizer()
                 asr = StreamingAsr(rec, onPartial = { emit(mapOf("type" to "partial", "text" to it)) }) { text, audio ->
@@ -891,6 +927,10 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         // Tạo mới mỗi lần bật lại micro: giữ trạng thái cũ qua khoảng tắt micro làm méo âm thanh lúc nối.
         var separator = StreamingSeparator(store, "separator_$model.onnx", embedding)
         var vad = SileroVad(store)
+        val filters = filterSettings()
+        var highPass = if (filters.highPass) HighPass() else null
+        var denoiser = if (filters.rnnoise) RnNoise() else null
+        Log.i(TAG, "Trò chuyện: bộ lọc ${filters.toMap()}")
         val segmenter = Segmenter(silenceMs)
         var frames = FloatArray(0)
         var lagLogged = 0L
@@ -909,6 +949,9 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
                 frames = FloatArray(0)
                 separator = StreamingSeparator(store, "separator_$model.onnx", embedding)
                 vad = SileroVad(store)
+                highPass = if (filters.highPass) HighPass() else null
+                denoiser?.close()
+                denoiser = if (filters.rnnoise) RnNoise() else null
                 updateHearing()
                 emit(mapOf("type" to "vad", "value" to 0.0))
                 continue
@@ -918,7 +961,8 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
                 Log.w(TAG, "Xử lý chậm hơn thời gian thực: còn ${blocks.size} khối chờ")
             }
             if (!listening) continue // khối thu trước lúc tắt micro
-            val voice = separator.push(block)
+            val separatedRaw = separator.push(highPass?.process(block) ?: block)
+            val voice = denoiser?.push(separatedRaw) ?: separatedRaw
             if (voice.isEmpty()) continue
             val probs = vad.push(voice)
             frames += voice
@@ -936,6 +980,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             updateHearing()
             emit(mapOf("type" to "vad", "value" to peak.toDouble()))
         }
+        denoiser?.close()
         hearing = false
     }
 

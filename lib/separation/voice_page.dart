@@ -318,6 +318,7 @@ class _SessionsSection extends StatelessWidget {
                   'giống ${v.toStringAsFixed(2)}',
                 if (s.sdrAfter case final v?)
                   'SI-SDR ${v.toStringAsFixed(1)} dB',
+                if (s.filtersLabel.isNotEmpty) s.filtersLabel,
                 if (s.mismatch) 'giống người khác hơn',
               ].join(' · '),
             ),
@@ -419,6 +420,32 @@ class _TakeSection extends StatelessWidget {
           ),
           value: engine.listenLive,
           onChanged: engine.busy ? null : (v) => engine.setListenLive(value: v),
+        ),
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          controlAffinity: ListTileControlAffinity.leading,
+          title: const Text('Lọc thông cao 80 Hz'),
+          subtitle: const Text(
+            'Giảm tiếng gió, tiếng ù trước khi tách. Áp dụng cả lúc đăng ký giọng: '
+            'bật/tắt xong nên đăng ký lại mẫu.',
+          ),
+          value: engine.highPass,
+          onChanged: engine.busy ? null : (v) => engine.setFilters(highPass: v),
+        ),
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          controlAffinity: ListTileControlAffinity.leading,
+          title: const Text('RNNoise sau khi tách'),
+          subtitle: const Text(
+            'Dọn tiếng ồn nền còn sót trong giọng đã tách. So A/B: tích hoặc bỏ tích '
+            'rồi chọn “Tách lại” ở một phiên đã lưu.',
+          ),
+          value: engine.rnnoise,
+          onChanged: engine.busy ? null : (v) => engine.setFilters(rnnoise: v),
+        ),
+        Text(
+          'Hai bộ lọc dùng cho cả tab Trò chuyện.',
+          style: Theme.of(context).textTheme.bodySmall,
         ),
         const SizedBox(height: 8),
         if (recording || demo) ...[
@@ -597,6 +624,16 @@ class _ResultSection extends StatelessWidget {
           realTime
               ? 'Nhanh gấp ${(1 / result.realTimeFactor).toStringAsFixed(1)} lần thời gian thực'
               : 'Chậm hơn thời gian thực ${result.realTimeFactor.toStringAsFixed(1)} lần',
+        ),
+        _Metric(
+          'Bộ lọc',
+          [
+            result.highPass ? 'Thông cao 80 Hz: bật' : 'Thông cao 80 Hz: tắt',
+            if (result.rnnoise)
+              'RNNoise: bật${result.denoiseRtf == null ? '' : ', tốn ${(result.denoiseRtf! * 100).toStringAsFixed(1)}% thời gian thực'}'
+            else
+              'RNNoise: tắt',
+          ].join('\n'),
         ),
         if (result.matches.isNotEmpty)
           _Metric(

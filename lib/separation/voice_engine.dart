@@ -28,6 +28,9 @@ class SeparationResult {
       source = m['source'] as String?,
       sessionId = m['sessionId'] as String?,
       mismatch = m['mismatch'] as bool? ?? false,
+      highPass = m['highPass'] as bool? ?? false,
+      rnnoise = m['rnnoise'] as bool? ?? false,
+      denoiseRtf = _d(m['denoiseRtf']),
       matches = [
         for (final x in (m['matches'] as List?) ?? const [])
           SpeakerMatch.fromMap(x as Map<Object?, Object?>),
@@ -69,6 +72,13 @@ class SeparationResult {
 
   /// Kết quả giống người khác hơn người đã chọn: có thể tách nhầm người.
   final bool mismatch;
+
+  /// Bộ lọc đã dùng: thông cao 80 Hz trước REAL-TSE, RNNoise sau REAL-TSE.
+  final bool highPass;
+  final bool rnnoise;
+
+  /// Thời gian RNNoise chạy chia cho thời lượng âm thanh; null khi không dùng.
+  final double? denoiseRtf;
   final List<double> originalWave;
   final List<double> separatedWave;
 }
@@ -141,6 +151,12 @@ class VoiceEngine extends ChangeNotifier {
   /// Tệp đang được phát (bản đăng ký hoặc tệp trong trang Tệp âm thanh).
   String? playingFile;
 
+  /// Lọc thông cao 80 Hz trước REAL-TSE (cả lúc đăng ký giọng).
+  bool highPass = false;
+
+  /// RNNoise sau REAL-TSE để dọn tiếng ồn còn sót.
+  bool rnnoise = false;
+
   /// Demo dựng sẵn: tách giọng nam (male) hay giọng nữ (female).
   String demoVoice = 'male';
 
@@ -153,6 +169,9 @@ class VoiceEngine extends ChangeNotifier {
     enrolled = await _channel.invokeMethod<bool>('isEnrolled') ?? false;
     _applyProfiles(await _channel.invokeMapMethod<String, Object?>('profiles'));
     testDataDir = await _channel.invokeMethod<String>('testDataDir');
+    final filters = await _channel.invokeMapMethod<String, Object?>('filters');
+    highPass = filters?['highPass'] as bool? ?? false;
+    rnnoise = filters?['rnnoise'] as bool? ?? false;
     await refreshSessions();
     notifyListeners();
     await _call('prepare', {'model': model.name});
@@ -321,6 +340,17 @@ class VoiceEngine extends ChangeNotifier {
       _call('shareFile', {'path': path, 'wholeSession': wholeSession});
 
   Future<void> openFile(String path) => _call('openFile', {'path': path});
+
+  /// Bật/tắt bộ lọc; áp dụng từ lần tách, đăng ký hoặc trò chuyện kế tiếp.
+  Future<void> setFilters({bool? highPass, bool? rnnoise}) async {
+    this.highPass = highPass ?? this.highPass;
+    this.rnnoise = rnnoise ?? this.rnnoise;
+    notifyListeners();
+    await _call('setFilters', {
+      'highPass': this.highPass,
+      'rnnoise': this.rnnoise,
+    });
+  }
 
   void setDemoVoice(String value) {
     demoVoice = value;
