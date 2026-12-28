@@ -261,7 +261,7 @@ class StreamingAsr(
 }
 
 /** Lời đáp của chatbot: văn bản để đọc, và chatbot có gọi tool tạm dừng hay không. */
-class Reply(val text: String, val pause: Boolean, val language: String = "vi")
+class Reply(val text: String, val pause: Boolean, val language: String = "vi", val usedTools: Boolean = false)
 
 private val languageTag = Regex("^\\s*\\[([A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,4})?)\\]\\s*")
 
@@ -285,10 +285,17 @@ class GeminiClient(private val apiKey: String, models: List<String>) {
     private val history = ArrayList<JSONObject>()
 
     /**
-     * Gửi một lượt của người dùng; chatbot có thể gọi tool `pause_conversation`.
+     * Gửi một lượt của người dùng; chatbot có thể gọi tool `pause_conversation` và các lệnh Kho học tập.
      * [audio] khác null: chỉ gửi giọng đã tách để Gemini tự nghe (bản ASR có thể sai, gửi kèm sẽ làm Gemini nghe nhầm); [userText] chỉ dùng cho lịch sử.
+     * [learning]: các lệnh Kho học tập (app tự thực thi rồi gửi kết quả lại cho Gemini).
+     * [practice]: hướng dẫn dùng các từ đang học được chọn cho lượt này (chỉ gửi vài từ, không gửi cả kho).
      */
-    fun chat(userText: String, audio: FloatArray? = null): Reply {
+    fun chat(
+        userText: String,
+        audio: FloatArray? = null,
+        learning: com.example.project_1.learning.LearningTools? = null,
+        practice: String? = null,
+    ): Reply {
         val parts = JSONArray()
         if (audio != null) {
             parts.put(
@@ -304,15 +311,42 @@ class GeminiClient(private val apiKey: String, models: List<String>) {
         val contents = JSONArray()
         history.forEach { contents.put(it) }
         contents.put(turn)
-        val tool = JSONObject()
-            .put("name", PAUSE_TOOL)
-            .put("description", PAUSE_DESCRIPTION)
+        val declarations = JSONArray().put(JSONObject().put("name", PAUSE_TOOL).put("description", PAUSE_DESCRIPTION))
+        learning?.declarations()?.forEach { declarations.put(it) }
+        val system = listOfNotNull(
+            SYSTEM_PROMPT,
+            learning?.let { com.example.project_1.learning.LearningTools.SYSTEM_GUIDE },
+            practice,
+        ).joinToString("\n")
         val body = JSONObject()
-            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", SYSTEM_PROMPT))))
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
             .put("contents", contents)
-            .put("tools", JSONArray().put(JSONObject().put("functionDeclarations", JSONArray().put(tool))))
-        val response = generate(body, chatModels)
-        val pause = parts(response).any { it.optJSONObject("functionCall")?.optString("name") == PAUSE_TOOL }
+            .put("tools", JSONArray().put(JSONObject().put("functionDeclarations", declarations)))
+        var response = generate(body, chatModels)
+        var pause = false
+        var usedTools = false
+        // Vòng tool: Gemini gọi lệnh -> app thực thi -> gửi kết quả lại -> Gemini nói kết quả cho người dùng.
+        for (round in 0 until MAX_TOOL_ROUNDS) {
+            val calls = parts(response).mapNotNull { it.optJSONObject("functionCall") }
+            if (calls.isEmpty()) break
+            if (calls.any { it.optString("name") == PAUSE_TOOL }) pause = true
+            val learningCalls = calls.filter { it.optString("name") != PAUSE_TOOL }
+            if (learningCalls.isEmpty() || learning == null) break
+            usedTools = true
+            // Gửi lại nguyên phần trả lời của model (gồm thought signature mà Gemini 3 yêu cầu).
+            response.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.let { contents.put(it) }
+            val results = JSONArray()
+            for (call in learningCalls) {
+                val name = call.optString("name")
+                val result = learning.execute(name, call.optJSONObject("args") ?: JSONObject())
+                Log.i(TAG, "Tool $name ${call.optJSONObject("args")} -> $result")
+                val functionResponse = JSONObject().put("name", name).put("response", result)
+                if (call.has("id")) functionResponse.put("id", call.getString("id"))
+                results.put(JSONObject().put("functionResponse", functionResponse))
+            }
+            contents.put(JSONObject().put("role", "user").put("parts", results))
+            response = generate(body, chatModels)
+        }
         val (language, said) = splitLanguage(text(response).trim())
 
         // Lịch sử chỉ giữ văn bản: không gửi lại âm thanh cũ hay lời gọi tool ở các lượt sau.
@@ -321,7 +355,59 @@ class GeminiClient(private val apiKey: String, models: List<String>) {
         val modelText = said.ifEmpty { if (pause) "(đã tạm dừng)" else "…" }
         history += JSONObject().put("role", "model").put("parts", JSONArray().put(JSONObject().put("text", "[$language] $modelText")))
         while (history.size > MAX_HISTORY) history.removeAt(0)
-        return Reply(said, pause, language)
+        return Reply(said, pause, language, usedTools)
+    }
+
+    /**
+     * Xác minh mô tả của người dùng ("từ có nghĩa đằng ấy") có đúng là [word] trong [sentence] không.
+     * Với từ: hỏi phần được mô tả trong bản dịch [translation] ứng với từ nào trong câu gốc, rồi so với [word]
+     * (người dùng thường dựa vào cách dịch trong hội thoại, không phải nghĩa từ điển).
+     * [word] null: xác minh cả câu. Trả về (khớp?, nghĩa theo ngữ cảnh).
+     */
+    fun verify(word: String?, sentence: String, description: String, translation: String = ""): Pair<Boolean, String> {
+        val prompt = if (word != null) {
+            "Câu gốc: \"$sentence\".\n" +
+                (if (translation.isNotBlank()) "Bản dịch tiếng Việt đã dùng trong hội thoại: \"$translation\".\n" else "Tự dịch câu này sang tiếng Việt tự nhiên.\n") +
+                "Người dùng nhắc tới một từ bằng mô tả: \"$description\".\n" +
+                "Dựa theo bản dịch (kể cả dịch thoáng), phần được mô tả ứng với TỪ nào trong câu gốc? Ghi nguyên văn từ đó. " +
+                "Nếu không có từ nào tương ứng thì để chuỗi rỗng.\n" +
+                "Chỉ trả về JSON: {\"word\": \"...\", \"meaning\": \"nghĩa tiếng Việt của từ đó trong ngữ cảnh\"}"
+        } else {
+            "Câu: \"$sentence\". Người dùng nhắc tới một câu bằng mô tả: \"$description\".\n" +
+                "Mô tả đó có chỉ câu này không (xét theo nghĩa, chấp nhận dịch thoáng)? Chỉ sai khi rõ ràng là câu khác.\n" +
+                "Chỉ trả về JSON: {\"matches\": true hoặc false, \"meaning\": \"nghĩa tiếng Việt của câu\"}"
+        }
+        val body = JSONObject()
+            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+            .put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("temperature", 0))
+        val raw = text(generate(body, chatModels)).trim()
+        val json = runCatching { JSONObject(raw.substring(raw.indexOf('{'), raw.lastIndexOf('}') + 1)) }.getOrElse { JSONObject() }
+        val meaning = json.optString("meaning").trim()
+        if (word == null) return json.optBoolean("matches", false) to meaning
+        val found = com.example.project_1.learning.LearningBook.wordKey(json.optString("word"))
+        val wanted = com.example.project_1.learning.LearningBook.wordKey(word)
+        val ok = found.isNotEmpty() && (found == wanted || found.split(' ').contains(wanted) || wanted.split(' ').contains(found))
+        Log.i(TAG, "Xác minh \"$description\" -> \"$found\" (muốn \"$wanted\"): $ok")
+        return ok to meaning
+    }
+
+    /**
+     * Nghĩa tiếng Việt của [word] trong ngữ cảnh [sentence] và nghĩa của cả câu (để lưu từ/câu khi chạm).
+     * [word] null: chỉ dịch câu. Trả về (nghĩa từ, nghĩa câu).
+     */
+    fun explain(word: String?, sentence: String): Pair<String, String> {
+        val prompt = buildString {
+            append("Bạn là từ điển Anh-Việt. Câu: \"").append(sentence).append("\".\n")
+            if (word != null) append("Cho biết nghĩa tiếng Việt NGẮN GỌN của từ \"").append(word).append("\" đúng theo ngữ cảnh câu này.\n")
+            append("Và dịch cả câu sang tiếng Việt tự nhiên.\n")
+            append("Chỉ trả về JSON: {\"word_meaning\": \"...\", \"sentence_meaning\": \"...\"}")
+        }
+        val body = JSONObject()
+            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+            .put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("temperature", 0))
+        val raw = text(generate(body, chatModels)).trim()
+        val json = runCatching { JSONObject(raw.substring(raw.indexOf('{'), raw.lastIndexOf('}') + 1)) }.getOrElse { JSONObject() }
+        return json.optString("word_meaning").trim() to json.optString("sentence_meaning").trim()
     }
 
     private fun parts(response: JSONObject): List<JSONObject> {
@@ -384,6 +470,7 @@ class GeminiClient(private val apiKey: String, models: List<String>) {
     companion object {
         private const val BASE = "https://generativelanguage.googleapis.com/v1beta/"
         private const val MAX_HISTORY = 20
+        private const val MAX_TOOL_ROUNDS = 3
         private const val TAG = "Gemini"
         private const val HEDGE_MS = 6000L
         private val FALLBACKS = listOf("gemini-flash-lite-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite")
@@ -624,6 +711,10 @@ class Assistant(
     private val onBusyChanged: () -> Unit,
     /** Gọi khi xong hẳn một lượt (đã trả lời và đọc xong, hoặc bỏ qua): lúc này mới bật lại micro. */
     private val onTurnDone: () -> Unit = {},
+    /** Kho học tập: chọn từ luyện tập, đếm số lần AI dùng từ. Null thì không dùng. */
+    private val learning: com.example.project_1.learning.LearningStore? = null,
+    /** Lệnh Kho học tập cho Gemini (thêm/xóa từ, câu bằng giọng nói). */
+    private val tools: com.example.project_1.learning.LearningTools? = null,
 ) {
     private val net = Executors.newSingleThreadExecutor()
     private var nextId = 0
@@ -679,15 +770,42 @@ class Assistant(
         }
         emit(utterance(id, text.ifBlank { "(giọng nói)" }, sent = true, voice = voice))
         val started = System.nanoTime()
-        val reply = client.chat(text, if (voice) audio else null)
+        // Chỉ vài từ đang học được chọn ngẫu nhiên cho lượt này, không gửi cả kho.
+        val practiceWords = learning?.read { it.pickPractice() }.orEmpty()
+        if (practiceWords.isNotEmpty()) Log.i(TAG, "Từ luyện tập: ${practiceWords.joinToString { it.text }}")
+        val reply = client.chat(text, if (voice) audio else null, tools, tools?.practiceInstruction(practiceWords))
         val said = reply.text.ifBlank { if (reply.pause) "Mình tạm dừng nhé. Khi cần, hãy gọi Duy." else "" }
         if (reply.pause) {
             paused = true
             onBusyChanged()
         }
         Log.i(TAG, "Trả lời (${ms(started)} ms, ${if (voice) "giọng nói" else "văn bản"}, [${reply.language}], pause=${reply.pause}): $said")
-        emit(mapOf("type" to "reply", "text" to said, "pause" to reply.pause, "language" to reply.language))
+        val replyId = java.util.UUID.randomUUID().toString()
+        emit(mapOf("type" to "reply", "text" to said, "pause" to reply.pause, "language" to reply.language, "replyId" to replyId))
+        // Câu trả lời dùng để thao tác Kho học tập (xác nhận đã lưu/xóa...) không tính là AI dùng từ.
+        if (!reply.usedTools) countLearning(replyId, reply.text)
         speak(said, reply.language)
+    }
+
+    /**
+     * Đếm từ đang học trong câu trả lời AI vừa gửi thành công (chỉ chữ do AI tạo ra, không tính câu
+     * app tự chèn). Mỗi câu trả lời có mã riêng nên không bao giờ bị tính lại.
+     */
+    private fun countLearning(replyId: String, aiText: String) {
+        val store = learning ?: return
+        if (aiText.isBlank()) return
+        val hit = store.read { b ->
+            b.words.any { it.status == com.example.project_1.learning.WordStatus.LEARNING && com.example.project_1.learning.LearningBook.contains(aiText, it.text) }
+        }
+        if (!hit) return
+        val result = store.edit { it.countReply(replyId, aiText) }
+        val target = store.read { it.settings.usesToLearn }
+        for (w in result.counted) {
+            Log.i(TAG, "AI đã dùng từ ${w.text}: ${w.uses}/$target")
+            val message = if (w in result.learned) "Từ \"${w.text}\" đủ ${w.uses}/$target câu trả lời, đã chuyển sang Từ đã học"
+            else "AI vừa dùng từ \"${w.text}\" (${w.uses}/$target)"
+            emit(mapOf("type" to "learningNote", "message" to message))
+        }
     }
 
     private fun utterance(id: Int, text: String, sent: Boolean, voice: Boolean) =

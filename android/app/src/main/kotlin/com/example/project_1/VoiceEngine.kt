@@ -541,6 +541,109 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         Log.i(TAG, "Bộ lọc: thông cao=$highPass, RNNoise=$rnnoise")
     }
 
+    // ---- Kho học tập ----
+
+    /** Kho học tập lưu trên máy; đổi dữ liệu thì báo giao diện tải lại. */
+    val learning = com.example.project_1.learning.LearningStore(File(context.filesDir, "learning/learning.json")) {
+        emit(mapOf("type" to "learningChanged"))
+    }
+    private val learningWorker = Executors.newSingleThreadExecutor()
+
+    fun learningSnapshot(): Map<String, Any?> = learning.snapshot()
+
+    /** Gemini dùng để tra nghĩa khi lưu bằng tay; null nếu chưa có API key (khi đó lưu không kèm nghĩa). */
+    private fun explainClient(): GeminiClient? {
+        val key = settings.getString(KEY, null) ?: return null
+        val models = linkModels.ifEmpty {
+            GeminiClient.candidates(settings.getString(MODEL, DEFAULT_MODEL)!!, settings.getString(MODELS, null)?.split(',').orEmpty())
+        }
+        return GeminiClient(key, models)
+    }
+
+    private fun explain(word: String?, sentence: String): Pair<String, String> {
+        val client = explainClient() ?: return "" to ""
+        return try {
+            client.explain(word, sentence)
+        } catch (e: Exception) {
+            Log.w(TAG, "Không tra được nghĩa: ${e.message}")
+            "" to ""
+        } finally {
+            client.close()
+        }
+    }
+
+    /** Lưu một từ chọn trong câu: tra nghĩa theo ngữ cảnh rồi thêm (không trùng, nhiều nghĩa gộp một bản ghi). */
+    fun learningAddWord(word: String, sentence: String, done: (Map<String, Any?>?, String?) -> Unit) {
+        learningWorker.execute {
+            try {
+                val clean = com.example.project_1.learning.LearningBook.cleanWord(word)
+                require(clean.isNotEmpty()) { "Chưa chọn từ" }
+                val existing = learning.read { it.findWord(clean) }
+                val (meaning, sentenceVi) = explain(clean, sentence)
+                val result = learning.edit { it.addWord(clean, meaning, sentence, sentenceVi) }
+                Log.i(TAG, "Lưu từ $clean -> ${result.outcome} (đã có trước: ${existing != null})")
+                done(mapOf("outcome" to result.outcome.name.lowercase(), "word" to result.word.text, "meaning" to meaning), null)
+            } catch (e: Exception) {
+                done(null, e.message ?: "Không lưu được từ")
+            }
+        }
+    }
+
+    /** Lưu các câu đã chọn (kèm bản dịch nếu tra được); câu đã có thì bỏ qua. */
+    fun learningAddSentences(sentences: List<String>, context: String, done: (Map<String, Any?>?, String?) -> Unit) {
+        learningWorker.execute {
+            try {
+                var added = 0
+                var existed = 0
+                for (text in sentences.map { it.trim() }.filter { it.isNotEmpty() }) {
+                    if (learning.read { it.findSentence(text) } != null) {
+                        existed++
+                        continue
+                    }
+                    val (_, translation) = explain(null, text)
+                    val r = learning.edit { it.addSentence(text, translation, context) }
+                    if (r.outcome == com.example.project_1.learning.AddSentenceOutcome.ADDED) added++ else existed++
+                }
+                done(mapOf("added" to added, "existed" to existed), null)
+            } catch (e: Exception) {
+                done(null, e.message ?: "Không lưu được câu")
+            }
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun learningUpdateWord(id: Long, text: String, meanings: List<Map<String, Any?>>) {
+        learning.edit { b ->
+            b.updateWord(id, text, meanings.map { Triple(it["meaning"] as? String ?: "", it["example"] as? String ?: "", it["exampleVi"] as? String ?: "") })
+        }
+    }
+
+    fun learningDeleteWord(id: Long) = learning.edit { it.removeWord(id) }
+
+    fun learningSetStatus(id: Long, learned: Boolean) = learning.edit {
+        it.setStatus(id, if (learned) com.example.project_1.learning.WordStatus.LEARNED else com.example.project_1.learning.WordStatus.LEARNING)
+    }
+
+    fun learningUpdateSentence(id: Long, text: String, translation: String) = learning.edit { it.updateSentence(id, text, translation) }
+
+    fun learningDeleteSentence(id: Long) = learning.edit { it.removeSentence(id) }
+
+    fun learningSetSettings(wordsPerReply: Int, usesToLearn: Int) = learning.edit {
+        it.settings.wordsPerReply = wordsPerReply.coerceIn(0, 10)
+        it.settings.usesToLearn = usesToLearn.coerceIn(1, 20)
+    }
+
+    private var previewSpeaker: Speaker? = null
+
+    /** Phát âm một từ/câu trong Kho học tập bằng giọng đọc của máy (TTS sẵn có). */
+    fun speakText(text: String, language: String) {
+        learningWorker.execute {
+            val voice = speaker ?: previewSpeaker ?: Speaker(context, ::warn).also { previewSpeaker = it }
+            voice.stop()
+            voice.say(text, language)
+        }
+    }
+
     // ---- Tệp âm thanh đã lưu ----
 
     fun audioFileList(): List<Map<String, Any?>> = audioFiles.list()
@@ -743,17 +846,24 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
      * Trò chuyện: tách giọng bạn, Silero VAD chốt từng câu, Gemini chép lời và trả lời,
      * rồi máy đọc câu trả lời lên.
      */
-    fun startConversation(model: String, silenceMs: Int, selfTest: Boolean = false, sendAudio: Boolean = false) {
+    fun startConversation(model: String, silenceMs: Int, selfTest: Boolean = false, sendAudio: Boolean = false, script: String? = null) {
         check(state == State.IDLE) { "Đang bận" }
         val apiKey = settings.getString(KEY, null) ?: error("Hãy nhập Gemini API key trước")
-        val test = if (selfTest) SelfTest(context) else null
+        val test = if (selfTest) SelfTest(context, if (script == "learning") SelfTest.LEARNING_SCRIPT else SelfTest.SCRIPT) else null
         val saved = if (test == null) selectedProfile("Trò chuyện").embedding else null
         player.stop()
         val voice = speaker
         check(link == Link.READY && voice != null) { "Chưa kết nối xong, chờ một chút rồi bấm lại" }
         val client = GeminiClient(apiKey, linkModels)
         val blocks = LinkedBlockingQueue<FloatArray>()
-        val helper = Assistant(voice, client, emit, { emitPhase() }) { resumeMic(blocks) }
+        val helper = Assistant(
+            voice, client, emit, { emitPhase() },
+            onTurnDone = { resumeMic(blocks) },
+            learning = learning,
+            tools = com.example.project_1.learning.LearningTools(learning, client::verify) { note ->
+                emit(mapOf("type" to "learningNote", "message" to note))
+            },
+        )
         helper.sendAudio = sendAudio
         listening = true
         assistant = helper
@@ -785,7 +895,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
                 }
                 if (state != State.CONVERSING) return@submit
                 if (test != null) {
-                    warn("Tự kiểm tra: máy tự đọc 6 câu, có tiếng người khác chen vào.")
+                    warn("Tự kiểm tra: máy tự đọc ${test.lineCount} câu, có tiếng người khác chen vào.")
                     thread(name = "selftest-source") { test.feed(blocks, helper, END) { listening } }
                 } else {
                     warn(null)
@@ -1043,6 +1153,9 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
     fun close() {
         onBackground()
         watchStats(false)
+        learningWorker.shutdownNow()
+        previewSpeaker?.shutdown()
+        previewSpeaker = null
         disconnectChat()
         worker.execute {
             recognizer?.release()
