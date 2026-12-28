@@ -24,6 +24,7 @@ class SystemStats(context: Context) {
     private var lastDeviceBusy = -1L
     private var lastDeviceTotal = -1L
 
+    @Synchronized
     fun sample(): Map<String, Any?> {
         val memory = ActivityManager.MemoryInfo().also { activity.getMemoryInfo(it) }
         val status = readStatus()

@@ -243,6 +243,7 @@ class _ProfilesSection extends StatelessWidget {
       [
         _date(p.createdAt),
         if (p.seconds > 0) '${p.seconds.toStringAsFixed(0)} giây có tiếng',
+        p.highPass ? 'có lọc thông cao 80 Hz' : 'không lọc',
         if (p.similarityToSelected case final s?)
           'giống mẫu đang chọn ${s.toStringAsFixed(2)}',
       ].join(' · '),

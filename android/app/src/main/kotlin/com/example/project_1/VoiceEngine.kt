@@ -282,6 +282,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
                 seconds = seconds,
                 source = "demo",
                 embedding = embedding,
+                highPass = filterSettings().highPass,
             )
             Log.i(TAG, "Demo: dùng mẫu ${profile.id} ${profile.fingerprint}")
             val blocks = LinkedBlockingQueue<FloatArray>()
@@ -765,6 +766,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
                 .also { it.start() }
         }
         serviceOn = true
+        watchStatus(true)
         ConversationService.start(context)
         setState(State.CONVERSING)
         emitPhase()
@@ -795,6 +797,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
                 arbiter = null
                 micYielded = false
                 serviceOn = false
+                watchStatus(false)
                 ConversationService.stop(context)
                 Notices.clearAll(context)
                 stopRecorder()
@@ -899,17 +902,38 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         if (key == phase) return
         phase = key
         emit(mapOf("type" to "phase", "value" to next, "paused" to helper.paused, "micYielded" to micYielded))
-        if (serviceOn) Notices.updateStatus(
-            context,
-            when {
+        statusText = when {
                 micYielded -> "Đã nhường micro cho ứng dụng khác, sẽ tự tiếp tục"
                 helper.paused -> "Tạm dừng. Gọi \"Duy\" để tiếp tục"
                 next == "speaking" -> "Đang đọc câu trả lời"
                 next == "hearing" -> "Bạn đang nói…"
                 next == "thinking" -> "Đang nghĩ…"
                 else -> "Đang nghe"
-            },
-        )
+        }
+        pushStatus()
+    }
+
+    /** Trạng thái trò chuyện cho thông báo (Đang nghe, Đang nghĩ…). */
+    @Volatile private var statusText = "Đang nghe"
+    private var statusTimer: java.util.concurrent.ScheduledExecutorService? = null
+
+    /** Cập nhật thông báo cố định: trạng thái + RAM/CPU của app (để theo dõi khi chạy nền). */
+    private fun pushStatus() {
+        if (!serviceOn) return
+        val s = stats.sample()
+        val ram = "RAM %.0f MB (%.1f%%)".format(s["appRamMb"] as Double, s["appRamPercent"] as Double)
+        val cpu = (s["appCpuPercent"] as Double?)?.let { "CPU %.0f%%".format(it) } ?: "CPU …"
+        Notices.updateStatus(context, statusText, "Trò chuyện · $ram · $cpu")
+    }
+
+    @Synchronized
+    private fun watchStatus(on: Boolean) {
+        statusTimer?.shutdownNow()
+        statusTimer = null
+        if (!on) return
+        statusTimer = Executors.newSingleThreadScheduledExecutor().also {
+            it.scheduleWithFixedDelay({ pushStatus() }, 2, 2, java.util.concurrent.TimeUnit.SECONDS)
+        }
     }
 
     /**

@@ -78,7 +78,7 @@ object Notices {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
-    fun status(context: Context, text: String): Notification {
+    fun status(context: Context, text: String, title: String = "Trò chuyện đang chạy"): Notification {
         channels(context)
         val stop = PendingIntent.getService(
             context, 1,
@@ -87,7 +87,7 @@ object Notices {
         )
         return Notification.Builder(context, STATUS_CHANNEL)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Trò chuyện đang chạy")
+            .setContentTitle(title)
             .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -96,9 +96,9 @@ object Notices {
             .build()
     }
 
-    fun updateStatus(context: Context, text: String) {
+    fun updateStatus(context: Context, text: String, title: String = "Trò chuyện đang chạy") {
         if (!canPost(context)) return
-        manager(context).notify(STATUS_ID, status(context, text))
+        manager(context).notify(STATUS_ID, status(context, text, title))
     }
 
     fun alert(context: Context, title: String, text: String) {
