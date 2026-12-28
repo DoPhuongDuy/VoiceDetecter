@@ -15,7 +15,8 @@ class VoiceProfile {
       seconds = _num(m['seconds']) ?? 0,
       source = m['source'] as String? ?? 'mic',
       similarityToSelected = _num(m['similarityToSelected']),
-      audioPath = m['audioPath'] as String?;
+      audioPath = m['audioPath'] as String?,
+      highPass = m['highPass'] as bool? ?? false;
 
   final String id;
   final String name;
@@ -31,6 +32,9 @@ class VoiceProfile {
 
   /// Bản ghi âm lúc đăng ký; null với mẫu chuyển từ phiên bản cũ.
   final String? audioPath;
+
+  /// Lúc đăng ký có lọc thông cao 80 Hz không (mẫu tạo trước khi có bộ lọc là không).
+  final bool highPass;
 
   String get title => '$name · $label';
 }
@@ -113,7 +117,8 @@ class AudioFile {
       seconds = (m['seconds']! as num).toDouble(),
       modified = DateTime.fromMillisecondsSinceEpoch(
         (m['modified']! as num).toInt(),
-      );
+      ),
+      highPass = m['highPass'] as bool? ?? false;
 
   final String path;
   final String name;
@@ -126,6 +131,9 @@ class AudioFile {
   final int bytes;
   final double seconds;
   final DateTime modified;
+
+  /// Với bản ghi đăng ký: lúc đó có lọc thông cao 80 Hz không.
+  final bool highPass;
 
   bool get isSession => kind != 'enroll';
 

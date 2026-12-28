@@ -27,6 +27,7 @@ class AudioFiles(private val context: Context, private val root: File) {
                 wav, kind = "enroll", group = "Bản ghi đăng ký giọng",
                 title = "${meta?.optString("name") ?: "?"} · ${meta?.optString("label") ?: folder.name}",
                 folder = folder.name,
+                extra = mapOf("highPass" to (meta?.optBoolean("highPass", false) ?: false)),
             )
         }
         File(root, "sessions").listFiles()?.forEach { folder ->

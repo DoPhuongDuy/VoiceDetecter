@@ -143,7 +143,7 @@ class _FileTile extends StatelessWidget {
       ),
       title: Text(file.title),
       subtitle: Text(
-        '${file.group} · $date · ${file.seconds.toStringAsFixed(1)} s · ${file.size}\n${file.folder}/${file.name}',
+        '${file.group}${file.isSession ? '' : (file.highPass ? ' (có lọc thông cao 80 Hz)' : ' (không lọc)')} · $date · ${file.seconds.toStringAsFixed(1)} s · ${file.size}\n${file.folder}/${file.name}',
       ),
       isThreeLine: true,
       trailing: Row(

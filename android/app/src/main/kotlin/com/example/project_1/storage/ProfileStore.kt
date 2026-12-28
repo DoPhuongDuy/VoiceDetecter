@@ -21,6 +21,8 @@ class VoiceProfile(
     val seconds: Double,
     val source: String,
     val embedding: FloatArray,
+    /** Lúc đăng ký có lọc thông cao 80 Hz không (mẫu tạo trước khi có bộ lọc là không). */
+    val highPass: Boolean = false,
 ) {
     /** Dấu nhận diện ngắn của embedding để đối chiếu trong log (không phải để bảo mật). */
     val fingerprint: String
@@ -37,6 +39,7 @@ class VoiceProfile(
         "createdAt" to createdAt,
         "seconds" to seconds,
         "source" to source,
+        "highPass" to highPass,
     )
 
     companion object {
@@ -88,7 +91,10 @@ class ProfileStore(root: File, private val prefs: SharedPreferences) {
         val now = System.currentTimeMillis()
         val id = "spk_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.ROOT).format(Date(now))
         val count = list().count { it.name.equals(name, ignoreCase = true) }
-        val profile = VoiceProfile(id, name, "enroll_${count + 1}", now, seconds, source, embedding)
+        val profile = VoiceProfile(
+            id, name, "enroll_${count + 1}", now, seconds, source, embedding,
+            highPass = extra["highPass"] == true,
+        )
         val folder = File(dir, id).apply { mkdirs() }
         val bytes = ByteBuffer.allocate(embedding.size * 4)
         embedding.forEach { bytes.putFloat(it) }
@@ -135,6 +141,7 @@ class ProfileStore(root: File, private val prefs: SharedPreferences) {
             seconds = meta.optDouble("seconds", 0.0),
             source = meta.optString("source", "mic"),
             embedding = embedding,
+            highPass = meta.optBoolean("highPass", false),
         )
     } catch (e: Exception) {
         Log.w(TAG, "Bỏ qua mẫu hỏng ${folder.name}: ${e.message}")
