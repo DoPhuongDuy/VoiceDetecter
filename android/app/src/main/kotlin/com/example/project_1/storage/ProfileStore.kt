@@ -76,7 +76,14 @@ class ProfileStore(root: File, private val prefs: SharedPreferences) {
     fun selected(): VoiceProfile? = selectedId?.let { get(it) }
 
     /** Thêm mẫu mới cho [name]; nhãn tự tăng (enroll_1, enroll_2...) theo số mẫu của người đó. */
-    fun add(name: String, enroll: FloatArray?, seconds: Double, embedding: FloatArray, source: String): VoiceProfile {
+    fun add(
+        name: String,
+        enroll: FloatArray?,
+        seconds: Double,
+        embedding: FloatArray,
+        source: String,
+        extra: Map<String, Any?> = emptyMap(),
+    ): VoiceProfile {
         VoiceProfile.validate(embedding, "Mẫu mới của $name")
         val now = System.currentTimeMillis()
         val id = "spk_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.ROOT).format(Date(now))
@@ -87,7 +94,7 @@ class ProfileStore(root: File, private val prefs: SharedPreferences) {
         embedding.forEach { bytes.putFloat(it) }
         File(folder, EMBEDDING).writeBytes(bytes.array())
         if (enroll != null) writeWav(File(folder, "enroll.wav"), enroll)
-        File(folder, META).writeText(JSONObject(profile.toMap()).toString(2))
+        File(folder, META).writeText(JSONObject(profile.toMap() + extra).toString(2))
         Log.i(TAG, "Đã lưu mẫu ${profile.id} (${profile.name}/${profile.label}) ${profile.fingerprint}")
         return profile
     }

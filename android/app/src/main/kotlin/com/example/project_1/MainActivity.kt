@@ -83,6 +83,8 @@ class MainActivity : FlutterActivity() {
             "loadSession" -> voice.loadSession(call.argument<String>("id")!!)
             "replaySession" -> voice.replaySession(call.argument<String>("id")!!, model())
             "deleteSession" -> voice.deleteSession(call.argument<String>("id")!!)
+            "filters" -> return result.success(voice.filterSettings().toMap())
+            "setFilters" -> voice.setFilters(call.argument<Boolean>("highPass") ?: false, call.argument<Boolean>("rnnoise") ?: false)
             "audioFiles" -> return result.success(voice.audioFileList())
             "playFile" -> voice.playFile(call.argument<String>("path")!!)
             "stopFile" -> voice.stopFile()

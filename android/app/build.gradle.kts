@@ -34,6 +34,14 @@ android {
         versionName = flutter.versionName
     }
 
+    // RNNoise (C) biên dịch bằng NDK thành librnnoise_jni.so.
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.

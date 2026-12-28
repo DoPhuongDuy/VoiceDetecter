@@ -64,7 +64,9 @@ class SavedSession {
       seconds = _num(m['seconds']) ?? 0,
       similarityAfter = _num(m['similarityAfter']),
       sdrAfter = _num(m['sdrAfter']),
-      mismatch = m['mismatch'] as bool? ?? false;
+      mismatch = m['mismatch'] as bool? ?? false,
+      highPass = m['highPass'] as bool? ?? false,
+      rnnoise = m['rnnoise'] as bool? ?? false;
 
   final String id;
   final DateTime createdAt;
@@ -81,6 +83,13 @@ class SavedSession {
 
   /// Kết quả giống người khác hơn người đã chọn.
   final bool mismatch;
+
+  /// Bộ lọc đã dùng trong phiên.
+  final bool highPass;
+  final bool rnnoise;
+
+  String get filtersLabel =>
+      [if (highPass) 'thông cao', if (rnnoise) 'RNNoise'].join(' + ');
 
   String get sourceLabel => switch (source) {
     'mic' => 'Thu bằng micro',
