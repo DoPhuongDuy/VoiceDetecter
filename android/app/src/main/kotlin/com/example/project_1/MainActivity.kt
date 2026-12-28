@@ -1,5 +1,10 @@
 package com.example.project_1
 
+import com.example.project_1.audio.*
+import com.example.project_1.conversation.*
+import com.example.project_1.models.*
+import com.example.project_1.separation.*
+
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Handler
@@ -70,12 +75,26 @@ class MainActivity : FlutterActivity() {
             "chatStatus" -> return result.success(voice.chatStatus())
             "setSendAudio" -> voice.setSendAudio(call.argument<Boolean>("value") ?: false)
             "prepare" -> voice.prepare(model())
-            "startEnroll" -> voice.startEnroll()
+            "startEnroll" -> voice.startEnroll(call.argument<String>("name"))
+            "profiles" -> return result.success(voice.profilesStatus())
+            "selectProfile" -> voice.selectProfile(call.argument<String>("id")!!)
+            "deleteProfile" -> voice.deleteProfile(call.argument<String>("id")!!)
+            "listSessions" -> return result.success(voice.listSessions())
+            "loadSession" -> voice.loadSession(call.argument<String>("id")!!)
+            "replaySession" -> voice.replaySession(call.argument<String>("id")!!, model())
+            "deleteSession" -> voice.deleteSession(call.argument<String>("id")!!)
+            "audioFiles" -> return result.success(voice.audioFileList())
+            "playFile" -> voice.playFile(call.argument<String>("path")!!)
+            "stopFile" -> voice.stopFile()
+            "shareFile" -> voice.shareFile(call.argument<String>("path")!!, call.argument<Boolean>("wholeSession") ?: false)
+            "openFile" -> voice.openFile(call.argument<String>("path")!!)
+            "watchStats" -> voice.watchStats(call.argument<Boolean>("on") ?: false)
+            "testDataDir" -> return result.success(voice.testDataDir.absolutePath)
             "finishEnroll" -> voice.finishEnroll()
             "forgetVoice" -> voice.forgetVoice()
             "startTake" -> voice.startTake(model(), listen())
             "finishTake" -> voice.finishTake()
-            "runDemo" -> voice.runDemo(model(), listen())
+            "runDemo" -> voice.runDemo(model(), listen(), call.argument<String>("voice") ?: "male")
             "play" -> voice.play(call.argument<Boolean>("separated") ?: true)
             "stopPlayback" -> voice.stopPlayback()
             else -> return result.notImplemented()

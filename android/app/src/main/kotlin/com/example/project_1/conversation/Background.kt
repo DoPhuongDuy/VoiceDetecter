@@ -1,4 +1,11 @@
-package com.example.project_1
+package com.example.project_1.conversation
+
+import com.example.project_1.MainActivity
+import com.example.project_1.R
+import com.example.project_1.VoiceEngine
+import com.example.project_1.audio.readWav
+import com.example.project_1.models.ModelStore
+import com.example.project_1.separation.SAMPLE_RATE
 
 import android.app.Notification
 import android.app.NotificationChannel

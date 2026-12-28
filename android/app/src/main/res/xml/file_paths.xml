@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Chỉ chia sẻ được dữ liệu test (mẫu giọng, phiên test), không chia sẻ thư mục nào khác của app. -->
+<paths>
+    <external-files-path name="test_data" path="test_data/" />
+    <files-path name="test_data_internal" path="../no_backup/test_data/" />
+</paths>

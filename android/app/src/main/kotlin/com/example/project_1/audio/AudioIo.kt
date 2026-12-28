@@ -1,4 +1,6 @@
-package com.example.project_1
+package com.example.project_1.audio
+
+import com.example.project_1.separation.SAMPLE_RATE
 
 import android.annotation.SuppressLint
 import android.content.Context
@@ -254,4 +256,16 @@ fun readWav(input: InputStream): FloatArray {
         at += 8 + size + (size and 1)
     }
     error("File WAV không có dữ liệu")
+}
+
+/** Ghi WAV PCM 16-bit mono 16 kHz (để lưu mẫu đăng ký và phiên test). */
+fun writeWav(file: java.io.File, samples: FloatArray) {
+    val out = ByteBuffer.allocate(44 + samples.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+    out.put("RIFF".toByteArray()).putInt(36 + samples.size * 2).put("WAVE".toByteArray())
+        .put("fmt ".toByteArray()).putInt(16).putShort(1).putShort(1)
+        .putInt(SAMPLE_RATE).putInt(SAMPLE_RATE * 2).putShort(2).putShort(16)
+        .put("data".toByteArray()).putInt(samples.size * 2)
+    for (v in samples) out.putShort((v * 32767f).toInt().coerceIn(-32768, 32767).toShort())
+    file.parentFile?.mkdirs()
+    file.writeBytes(out.array())
 }

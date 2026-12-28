@@ -1,5 +1,12 @@
 package com.example.project_1
 
+import com.example.project_1.audio.*
+import com.example.project_1.conversation.*
+import com.example.project_1.models.*
+import com.example.project_1.separation.*
+import com.example.project_1.monitoring.SystemStats
+import com.example.project_1.storage.*
+
 import android.content.Context
 import android.os.Process
 import android.util.Log
@@ -31,7 +38,18 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
     }
     private val store = ModelStore(context)
     private val encoder = SpeakerEncoder(store)
-    private val embeddingFile = File(context.noBackupFilesDir, "my_voice.bin")
+    private val speakers = SpeakerCheck(encoder)
+
+    /** Thư mục dữ liệu test: Android/data/<app>/files/test_data (chép ra máy tính qua USB được). */
+    val testDataDir: File = context.getExternalFilesDir("test_data") ?: File(context.noBackupFilesDir, "test_data")
+    private val profiles = ProfileStore(testDataDir, context.getSharedPreferences("voice", Context.MODE_PRIVATE))
+        .apply { migrateLegacy(File(context.noBackupFilesDir, "my_voice.bin")) }
+    private val sessions = SessionStore(testDataDir)
+    private val audioFiles = AudioFiles(context, testDataDir)
+    private val filePlayer = FilePlayer(emit)
+    private val stats = SystemStats(context)
+    private var statsTimer: java.util.concurrent.ScheduledExecutorService? = null
+    private var enrollName = "Tôi"
     private val player = Player(
         onPosition = { emit(mapOf("type" to "position", "value" to it)) },
         onDone = { emit(mapOf("type" to "playbackDone")) },
@@ -52,7 +70,8 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
     @Volatile private var original = FloatArray(0)
     @Volatile private var separated = FloatArray(0)
 
-    val isEnrolled get() = embeddingFile.length() == SpeakerEncoder.DIM * 4L
+    /** Đã có mẫu giọng đang được chọn. */
+    val isEnrolled get() = profiles.selected() != null
 
     private fun setState(next: State) {
         state = next
@@ -100,9 +119,11 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
     /** Nạp sẵn model để lần thu đầu tiên không phải chờ. */
     fun prepare(model: String) = submit { store.session("separator_$model.onnx") }
 
-    fun startEnroll() {
+    /** Bắt đầu đăng ký một mẫu giọng mới cho [name]; các mẫu cũ được giữ nguyên. */
+    fun startEnroll(name: String?) {
         check(state == State.IDLE) { "Đang bận" }
         player.stop()
+        enrollName = name?.trim()?.takeIf { it.isNotEmpty() } ?: "Tôi"
         val samples = Samples()
         enrollment = samples
         startRecorder(samples::add)
@@ -115,36 +136,98 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         setState(State.PROCESSING)
         val samples = enrollment
         enrollment = Samples()
+        val name = enrollName
         submit {
-            val voiced = AudioMath.keepVoiced(samples.join())
-            check(voiced.size >= MIN_VOICE_SECONDS * SAMPLE_RATE) {
-                "Chưa nghe đủ giọng bạn. Hãy nói liên tục và gần micro hơn."
+            val raw = samples.join()
+            val enrolled = speakers.enroll(raw)
+            val (embedding, seconds) = enrolled
+            Log.i(TAG, "Đăng ký $name: %.1f s có tiếng, hai nửa giống nhau %s".format(seconds, enrolled.consistency?.let { "%.2f".format(it) } ?: "(quá ngắn để so)"))
+            if (enrolled.mixed) {
+                emit(
+                    mapOf(
+                        "type" to "separationWarning",
+                        "message" to "Nửa đầu và nửa sau bản đăng ký của $name không giống nhau (%.2f). Có thể có người khác nói chen. Nên đăng ký lại, chỉ một người nói."
+                            .format(enrolled.consistency),
+                    ),
+                )
             }
-            val embedding = encoder.embed(voiced)
-            val bytes = ByteBuffer.allocate(embedding.size * 4)
-            embedding.forEach { bytes.putFloat(it) }
-            embeddingFile.writeBytes(bytes.array())
+            val others = profiles.list()
+            val profile = profiles.add(name, raw, seconds, embedding, "mic")
+            profiles.selectedId = profile.id
+            Log.i(TAG, "Đăng ký xong và chọn ${profile.id} (${profile.name}/${profile.label}) ${profile.fingerprint}")
+            // Giống mẫu của người khác quá mức: model khó phân biệt, hoặc lúc đăng ký lẫn giọng người kia.
+            others.filter { !it.name.equals(profile.name, ignoreCase = true) }
+                .map { it to AudioMath.cosine(it.embedding, embedding) }
+                .maxByOrNull { it.second }
+                ?.takeIf { it.second >= SpeakerCheck.TOO_SIMILAR }
+                ?.let { (other, similarity) ->
+                    emit(
+                        mapOf(
+                            "type" to "separationWarning",
+                            "message" to "Mẫu của ${profile.name} giống mẫu của ${other.name} tới " +
+                                "%.2f. Có thể lúc đăng ký lẫn giọng ${other.name}, hoặc hai giọng quá giống nên khó tách."
+                                    .format(similarity),
+                        ),
+                    )
+                }
+            emitProfiles()
             setState(State.IDLE)
         }
     }
 
+    /** Xóa mẫu đang chọn (giữ cho tương thích với nút cũ). */
     fun forgetVoice() {
+        profiles.selectedId?.let { deleteProfile(it) }
+    }
+
+    fun deleteProfile(id: String) {
         check(state == State.IDLE) { "Đang bận" }
-        embeddingFile.delete()
+        profiles.delete(id)
+        emitProfiles()
         setState(State.IDLE)
     }
 
-    private fun loadEmbedding(): FloatArray {
-        check(isEnrolled) { "Bạn chưa đăng ký giọng" }
-        val bytes = ByteBuffer.wrap(embeddingFile.readBytes())
-        return FloatArray(SpeakerEncoder.DIM) { bytes.getFloat() }
+    fun selectProfile(id: String) {
+        check(state == State.IDLE) { "Đang bận, chờ xong rồi hãy đổi mẫu" }
+        val profile = checkNotNull(profiles.get(id)) { "Không có mẫu $id" }
+        profiles.selectedId = profile.id
+        Log.i(TAG, "Chọn mẫu ${profile.id} (${profile.name}/${profile.label}) ${profile.fingerprint}")
+        emitProfiles()
+        setState(State.IDLE)
+    }
+
+    /** Danh sách mẫu, mẫu đang chọn, và mỗi mẫu giống mẫu đang chọn tới đâu. */
+    fun profilesStatus(): Map<String, Any?> {
+        val all = profiles.list()
+        val selected = all.firstOrNull { it.id == profiles.selectedId }
+        return mapOf(
+            "type" to "profiles",
+            "selectedId" to selected?.id,
+            "profiles" to all.map { p ->
+                p.toMap() + mapOf(
+                    "audioPath" to profiles.audioFile(p.id)?.absolutePath,
+                    "similarityToSelected" to selected?.takeIf { it.id != p.id }
+                        ?.let { AudioMath.cosine(it.embedding, p.embedding) },
+                )
+            },
+        )
+    }
+
+    private fun emitProfiles() = emit(profilesStatus())
+
+    /** Mẫu đang chọn, đã kiểm tra hợp lệ; ghi log id và dấu embedding để đối chiếu đúng người. */
+    private fun selectedProfile(purpose: String): VoiceProfile {
+        val profile = profiles.selected() ?: error("Chưa chọn mẫu giọng nào. Hãy đăng ký hoặc chọn một mẫu.")
+        VoiceProfile.validate(profile.embedding, "Mẫu ${profile.name}")
+        Log.i(TAG, "$purpose: dùng mẫu ${profile.id} (${profile.name}/${profile.label}) ${profile.fingerprint}")
+        return profile
     }
 
     /** Thu đoạn thử; model tách ngay trong lúc thu, và phát ra tai nghe nếu [listen]. */
     fun startTake(model: String, listen: Boolean) {
         check(state == State.IDLE) { "Đang bận" }
         player.stop()
-        val embedding = loadEmbedding()
+        val profile = selectedProfile("Thu thử")
         val blocks = LinkedBlockingQueue<FloatArray>()
         queue = blocks
         val captured = AtomicLong()
@@ -159,7 +242,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             throw e
         }
         setState(State.RECORDING)
-        submit { separate(blocks, captured, monitor, embedding, model, reference = null) }
+        submit { separate(blocks, captured, monitor, profile, model, reference = null, source = "mic") }
     }
 
     fun finishTake() {
@@ -170,27 +253,40 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
     }
 
     /**
-     * Thử với âm thanh dựng sẵn, đưa vào đúng tốc độ thật như đang thu bằng micro.
-     * Có bản gốc sạch nên chấm điểm được chính xác.
+     * Thử với âm thanh dựng sẵn (giọng nam David trộn giọng nữ Zira), đưa vào đúng tốc độ thật.
+     * [voice] = "male" hoặc "female": tách người nào, dùng mẫu đăng ký riêng của người đó
+     * (câu khác với câu trong đoạn trộn). Cùng một đoạn trộn mà đổi mẫu thì kết quả phải đổi theo.
      */
-    fun runDemo(model: String, listen: Boolean) {
+    fun runDemo(model: String, listen: Boolean, voice: String = "male") {
         check(state == State.IDLE) { "Đang bận" }
         player.stop()
         demoCancelled = false
         setState(State.DEMO)
         submit {
             fun asset(name: String) = readWav(context.assets.open("demo/$name.wav"))
-            val target = asset("target")
-            val others = asset("others")
-            val mixture = FloatArray(target.size) {
-                (target[it] + (if (it < others.size) others[it] else 0f)) * 0.6f
-            }
-            val embedding = encoder.embed(AudioMath.keepVoiced(asset("enroll")))
+            val male = asset("target")
+            val femaleRaw = asset("others")
+            val female = FloatArray(male.size) { if (it < femaleRaw.size) femaleRaw[it] else 0f }
+            val mixture = FloatArray(male.size) { (male[it] + female[it]) * 0.6f }
+            val isMale = voice != "female"
+            val enrolled = speakers.enroll(asset(if (isMale) "enroll" else "enroll_female"))
+            val (embedding, seconds) = enrolled
+            Log.i(TAG, "Demo $voice: hai nửa bản đăng ký giống nhau ${enrolled.consistency}")
+            val profile = VoiceProfile(
+                id = "demo_$voice",
+                name = if (isMale) "Mẫu thử: giọng nam" else "Mẫu thử: giọng nữ",
+                label = "demo",
+                createdAt = System.currentTimeMillis(),
+                seconds = seconds,
+                source = "demo",
+                embedding = embedding,
+            )
+            Log.i(TAG, "Demo: dùng mẫu ${profile.id} ${profile.fingerprint}")
             val blocks = LinkedBlockingQueue<FloatArray>()
             store.session("separator_$model.onnx")
             val captured = AtomicLong()
             val monitor = if (listen) LivePlayer(false) else null
-                thread(name = "demo-source") {
+            thread(name = "demo-source") {
                 val started = System.nanoTime()
                 for (start in mixture.indices step DEMO_BLOCK) {
                     if (demoCancelled) break
@@ -202,7 +298,40 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
                 }
                 blocks.put(END)
             }
-            separate(blocks, captured, monitor, embedding, model, reference = target)
+            separate(
+                blocks, captured, monitor, profile, model,
+                reference = if (isMale) male else female,
+                source = "demo-$voice",
+                extraCandidates = listOf(demoProfile(if (isMale) "female" else "male", ::asset)),
+            )
+        }
+    }
+
+    /** Mẫu thử còn lại, để kết quả demo so được với cả hai giọng. */
+    private fun demoProfile(voice: String, asset: (String) -> FloatArray): VoiceProfile {
+        val (embedding, seconds) = speakers.enroll(asset(if (voice == "male") "enroll" else "enroll_female"))
+        return VoiceProfile(
+            "demo_$voice", if (voice == "male") "Mẫu thử: giọng nam" else "Mẫu thử: giọng nữ",
+            "demo", 0, seconds, "demo", embedding,
+        )
+    }
+
+    /** Chạy lại một phiên đã lưu (âm thanh gốc của phiên đó) với mẫu giọng đang chọn. */
+    fun replaySession(id: String, model: String) {
+        check(state == State.IDLE) { "Đang bận" }
+        player.stop()
+        val saved = checkNotNull(sessions.get(id)) { "Không còn phiên $id" }
+        val profile = selectedProfile("Chạy lại phiên $id")
+        setState(State.PROCESSING)
+        submit {
+            val raw = saved.raw()
+            val blocks = LinkedBlockingQueue<FloatArray>()
+            for (start in raw.indices step DEMO_BLOCK) blocks.put(raw.copyOfRange(start, minOf(start + DEMO_BLOCK, raw.size)))
+            blocks.put(END)
+            separate(
+                blocks, AtomicLong(raw.size.toLong()), null, profile, model,
+                reference = null, source = "replay", replayOf = id, realtime = false,
+            )
         }
     }
 
@@ -210,10 +339,17 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         blocks: LinkedBlockingQueue<FloatArray>,
         captured: AtomicLong,
         monitor: LivePlayer?,
-        embedding: FloatArray,
+        profile: VoiceProfile,
         model: String,
         reference: FloatArray?,
+        source: String,
+        replayOf: String? = null,
+        realtime: Boolean = true,
+        extraCandidates: List<VoiceProfile> = emptyList(),
     ) {
+        VoiceProfile.validate(profile.embedding, "Mẫu ${profile.name}")
+        Log.i(TAG, "Tách âm [$source] model=$model, mẫu ${profile.id} (${profile.name}/${profile.label}) ${profile.fingerprint}")
+        val embedding = profile.embedding
         val separator = StreamingSeparator(store, "separator_$model.onnx", embedding)
         val input = Samples()
         val output = Samples()
@@ -236,13 +372,13 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
                 monitor?.play(voice, done)
                 val reached = monitor?.heard?.takeIf { it > 0 } ?: done
                 val delay = ((captured.get() - reached) * 1000 / SAMPLE_RATE).toInt()
-                delays.add(delay)
+                if (realtime) delays.add(delay)
                 emit(
                     mapOf(
                         "type" to "live",
                         "original" to peaks(waiting, voice.size),
                         "separated" to peaks(voice, voice.size),
-                        "delayMs" to delay,
+                        "delayMs" to if (realtime) delay else 0,
                         "audible" to (monitor?.audible ?: false),
                     ),
                 )
@@ -257,29 +393,144 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         original = mix
         separated = voice
 
-        fun similarity(x: FloatArray): Double? {
-            val voiced = AudioMath.keepVoiced(x)
-            return if (voiced.size < SAMPLE_RATE) null
-            else AudioMath.cosine(encoder.embed(voiced), embedding)
+        // Kết quả giống mẫu nào nhất: để phát hiện tách nhầm người.
+        val saved = profiles.list()
+        val candidates = (listOf(profile) + extraCandidates + saved).distinctBy { it.id }
+        val matches = speakers.matches(voice, candidates)
+        val selectedMatch = matches.firstOrNull { it.profile.id == profile.id }
+        val best = matches.firstOrNull()
+        val mismatch = best != null && selectedMatch != null && best.profile.id != profile.id &&
+            best.similarity - selectedMatch.similarity > SpeakerCheck.MISMATCH_MARGIN
+        if (mismatch) {
+            Log.w(TAG, "Kết quả giống ${best!!.profile.name} (%.2f) hơn mẫu đang chọn ${profile.name} (%.2f)"
+                .format(best.similarity, selectedMatch!!.similarity))
+            emit(
+                mapOf(
+                    "type" to "separationWarning",
+                    "message" to "Kết quả tách giống giọng ${best.profile.name} (%.2f) hơn giọng đang chọn ${profile.name} (%.2f): model có thể đang tách nhầm người."
+                        .format(best.similarity, selectedMatch.similarity),
+                ),
+            )
         }
+
         val seconds = mix.size.toDouble() / SAMPLE_RATE
+        val before = speakers.matches(mix, listOf(profile)).firstOrNull()?.similarity
         val result = mapOf(
             "type" to "result",
             "model" to model,
+            "source" to source,
+            "replayOf" to replayOf,
+            "profile" to profile.toMap(),
             "seconds" to seconds,
             "rtf" to busyNanos / 1e9 / max(seconds, 0.001),
             "latencyMs" to StreamingSeparator.LATENCY_MS,
             "liveDelayMs" to delays.sorted().getOrNull(delays.size * 95 / 100),
-            "similarityBefore" to similarity(mix),
-            "similarityAfter" to similarity(voice),
+            "similarityBefore" to before,
+            "similarityAfter" to selectedMatch?.similarity,
             "sdrBefore" to reference?.let { AudioMath.siSdr(mix, it) },
             "sdrAfter" to reference?.let { AudioMath.siSdr(voice, it) },
-            "originalWave" to AudioMath.envelope(mix, WAVE_POINTS),
-            "separatedWave" to AudioMath.envelope(voice, WAVE_POINTS),
+            "matches" to matches.map { it.toMap() },
+            "mismatch" to mismatch,
         )
-        Log.i(TAG, result.filterKeys { !it.endsWith("Wave") }.toString())
-        emit(result)
+        val sessionId = try {
+            val meta = org.json.JSONObject(result.filterValues { it !is Double || it.isFinite() })
+                .put("device", android.os.Build.MODEL)
+                .put("sampleRate", SAMPLE_RATE)
+            sessions.save(mix, voice, meta).id
+        } catch (e: Exception) {
+            Log.w(TAG, "Không lưu được phiên: ${e.message}")
+            null
+        }
+        Log.i(TAG, result.toString())
+        emit(
+            result + mapOf(
+                "sessionId" to sessionId,
+                "originalWave" to AudioMath.envelope(mix, WAVE_POINTS),
+                "separatedWave" to AudioMath.envelope(voice, WAVE_POINTS),
+            ),
+        )
         setState(State.IDLE)
+    }
+
+    // ---- Phiên test đã lưu ----
+
+    fun listSessions(): List<Map<String, Any?>> = sessions.list().map { s ->
+        val m = s.meta
+        mapOf(
+            "id" to s.id,
+            "createdAt" to m.optLong("createdAt"),
+            "source" to m.optString("source"),
+            "replayOf" to m.optString("replayOf").takeIf { it.isNotEmpty() && it != "null" },
+            "profileName" to m.optJSONObject("profile")?.optString("name"),
+            "profileLabel" to m.optJSONObject("profile")?.optString("label"),
+            "model" to m.optString("model"),
+            "seconds" to m.optDouble("seconds"),
+            "similarityAfter" to m.optDouble("similarityAfter").takeIf { !it.isNaN() },
+            "sdrAfter" to m.optDouble("sdrAfter").takeIf { !it.isNaN() },
+            "mismatch" to m.optBoolean("mismatch"),
+        )
+    }
+
+    fun deleteSession(id: String) = sessions.delete(id)
+
+    /** Mở lại một phiên: nạp âm thanh để nghe A/B và hiện lại kết quả đã lưu. */
+    fun loadSession(id: String) {
+        check(state == State.IDLE) { "Đang bận" }
+        player.stop()
+        val saved = checkNotNull(sessions.get(id)) { "Không còn phiên $id" }
+        submit {
+            val mix = saved.raw()
+            val voice = saved.separated()
+            original = mix
+            separated = voice
+            emit(
+                jsonToMap(saved.meta) + mapOf(
+                    "type" to "result",
+                    "sessionId" to id,
+                    "originalWave" to AudioMath.envelope(mix, WAVE_POINTS),
+                    "separatedWave" to AudioMath.envelope(voice, WAVE_POINTS),
+                ),
+            )
+        }
+    }
+
+    private fun jsonToMap(json: org.json.JSONObject): Map<String, Any?> =
+        json.keys().asSequence().associateWith { key -> unwrap(json.get(key)) }
+
+    private fun unwrap(value: Any?): Any? = when (value) {
+        org.json.JSONObject.NULL -> null
+        is org.json.JSONObject -> jsonToMap(value)
+        is org.json.JSONArray -> (0 until value.length()).map { unwrap(value.get(it)) }
+        else -> value
+    }
+
+    // ---- Tệp âm thanh đã lưu ----
+
+    fun audioFileList(): List<Map<String, Any?>> = audioFiles.list()
+
+    /** Nghe một tệp đã lưu (bản đăng ký hoặc bản của phiên test). */
+    fun playFile(path: String) {
+        player.stop()
+        filePlayer.play(audioFiles.checked(path))
+    }
+
+    fun stopFile() = filePlayer.stop()
+
+    fun shareFile(path: String, wholeSession: Boolean) = audioFiles.share(path, wholeSession)
+
+    fun openFile(path: String) = audioFiles.open(path)
+
+    // ---- Theo dõi RAM/CPU ----
+
+    /** Bật/tắt gửi số đo RAM/CPU mỗi giây cho giao diện. */
+    @Synchronized
+    fun watchStats(on: Boolean) {
+        statsTimer?.shutdownNow()
+        statsTimer = null
+        if (!on) return
+        statsTimer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor().also {
+            it.scheduleWithFixedDelay({ emit(stats.sample()) }, 0, 1, java.util.concurrent.TimeUnit.SECONDS)
+        }
     }
 
     /** Thông tin Gemini đã lưu. Không bao giờ trả API key về giao diện, chỉ 4 ký tự cuối. */
@@ -459,7 +710,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         check(state == State.IDLE) { "Đang bận" }
         val apiKey = settings.getString(KEY, null) ?: error("Hãy nhập Gemini API key trước")
         val test = if (selfTest) SelfTest(context) else null
-        val saved = if (test == null) loadEmbedding() else null
+        val saved = if (test == null) selectedProfile("Trò chuyện").embedding else null
         player.stop()
         val voice = speaker
         check(link == Link.READY && voice != null) { "Chưa kết nối xong, chờ một chút rồi bấm lại" }
@@ -696,6 +947,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
 
     fun play(useSeparated: Boolean) {
         check(state == State.IDLE && original.isNotEmpty()) { "Chưa có gì để nghe" }
+        filePlayer.stop()
         val source = if (useSeparated) separated else original
         if (player.isPlaying) player.select(source) else player.start(source)
     }
@@ -705,6 +957,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
     /** Dừng micro và loa khi app bị đưa xuống nền. */
     fun onBackground() {
         player.stop()
+        filePlayer.stop()
         emit(mapOf("type" to "playbackDone"))
         when (state) {
             State.RECORDING -> finishTake()
@@ -720,6 +973,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
     /** Thoát app: dừng mọi thứ và đóng kết nối chat. */
     fun close() {
         onBackground()
+        watchStats(false)
         disconnectChat()
         worker.execute {
             recognizer?.release()
@@ -751,7 +1005,6 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
 
     private companion object {
         const val TAG = "VoiceEngine"
-        const val MIN_VOICE_SECONDS = 3
         const val WAVE_POINTS = 160
         const val LIVE_STEP = 512 // 32 ms mỗi vạch sóng
         const val DEMO_BLOCK = 800

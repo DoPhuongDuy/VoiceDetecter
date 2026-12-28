@@ -1,4 +1,4 @@
-package com.example.project_1
+package com.example.project_1.separation
 
 import kotlin.math.PI
 import kotlin.math.cos
