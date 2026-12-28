@@ -69,6 +69,7 @@ class MainActivity : FlutterActivity() {
                 call.argument<Int>("silenceMs") ?: 700,
                 call.argument<Boolean>("selfTest") ?: false,
                 call.argument<Boolean>("sendAudio") ?: false,
+                call.argument<String>("script"),
             )
             "stopConversation" -> voice.stopConversation()
             "connectChat" -> voice.connectChat(call.argument<Boolean>("force") ?: false)
@@ -85,6 +86,20 @@ class MainActivity : FlutterActivity() {
             "deleteSession" -> voice.deleteSession(call.argument<String>("id")!!)
             "filters" -> return result.success(voice.filterSettings().toMap())
             "setFilters" -> voice.setFilters(call.argument<Boolean>("highPass") ?: false, call.argument<Boolean>("rnnoise") ?: false)
+            "learningSnapshot" -> return result.success(voice.learningSnapshot())
+            "learningAddWord" -> return voice.learningAddWord(call.argument<String>("word")!!, call.argument<String>("sentence") ?: "") { r, e ->
+                main.post { if (e == null) result.success(r) else result.error("learning", e, null) }
+            }
+            "learningAddSentences" -> return voice.learningAddSentences(call.argument<List<String>>("sentences").orEmpty(), call.argument<String>("context") ?: "") { r, e ->
+                main.post { if (e == null) result.success(r) else result.error("learning", e, null) }
+            }
+            "learningUpdateWord" -> voice.learningUpdateWord(id(call), call.argument<String>("text")!!, call.argument<List<Map<String, Any?>>>("meanings").orEmpty())
+            "learningDeleteWord" -> voice.learningDeleteWord(id(call))
+            "learningSetStatus" -> voice.learningSetStatus(id(call), call.argument<Boolean>("learned") ?: false)
+            "learningUpdateSentence" -> voice.learningUpdateSentence(id(call), call.argument<String>("text")!!, call.argument<String>("translation") ?: "")
+            "learningDeleteSentence" -> voice.learningDeleteSentence(id(call))
+            "learningSetSettings" -> voice.learningSetSettings(call.argument<Int>("wordsPerReply") ?: 2, call.argument<Int>("usesToLearn") ?: 3)
+            "speakText" -> voice.speakText(call.argument<String>("text")!!, call.argument<String>("language") ?: "en")
             "audioFiles" -> return result.success(voice.audioFileList())
             "playFile" -> voice.playFile(call.argument<String>("path")!!)
             "stopFile" -> voice.stopFile()
@@ -103,6 +118,9 @@ class MainActivity : FlutterActivity() {
         }
         result.success(null)
     }
+
+    /** id từ Flutter có thể là Int hoặc Long tùy độ lớn. */
+    private fun id(call: MethodCall): Long = (call.argument<Any>("id") as Number).toLong()
 
     private fun request(permission: String, code: Int, result: MethodChannel.Result) {
         if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {

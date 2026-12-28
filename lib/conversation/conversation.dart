@@ -19,6 +19,8 @@ class ChatMessage {
     this.pause = false,
     this.voice = false,
     this.language,
+    this.replyId,
+    this.isNote = false,
   });
 
   final bool fromUser;
@@ -35,6 +37,12 @@ class ChatMessage {
 
   /// Với lời chatbot: mã ngôn ngữ chatbot dùng để trả lời (vi, en...).
   final String? language;
+
+  /// Với lời chatbot: mã câu trả lời (dùng khi lưu vào Kho học tập).
+  final String? replyId;
+
+  /// Dòng thông báo nhỏ của app (ví dụ: đã lưu từ vào Kho học tập), không phải lời ai nói.
+  final bool isNote;
 }
 
 /// Trạng thái màn hình trò chuyện.
@@ -168,6 +176,15 @@ class ConversationController extends ChangeNotifier {
             text: e['text']! as String,
             pause: e['pause']! as bool,
             language: e['language'] as String?,
+            replyId: e['replyId'] as String?,
+          ),
+        );
+      case 'learningNote':
+        messages.add(
+          ChatMessage(
+            fromUser: false,
+            text: e['message']! as String,
+            isNote: true,
           ),
         );
       case 'warning':
@@ -238,7 +255,7 @@ class ConversationController extends ChangeNotifier {
   }
 
   /// [selfTest]: máy tự đọc câu thử thay cho micro, để kiểm tra cả chuỗi xử lý.
-  Future<void> start({bool selfTest = false}) async {
+  Future<void> start({bool selfTest = false, String? script}) async {
     if (!selfTest &&
         !(await _channel.invokeMethod<bool>('requestMicrophone') ?? false)) {
       _setError(
@@ -258,7 +275,7 @@ class ConversationController extends ChangeNotifier {
       'model': SeparatorModel.int8.name,
       'silenceMs': silenceMs,
       'selfTest': selfTest,
-      'sendAudio': sendAudio,
+      'sendAudio': sendAudio, 'script': script,
     });
   }
 

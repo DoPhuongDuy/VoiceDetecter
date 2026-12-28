@@ -75,7 +75,7 @@ fun resample(x: FloatArray, from: Int, to: Int): FloatArray {
  * Tự kiểm tra trò chuyện mà không cần micro: máy tự đọc các câu tiếng Việt,
  * trộn với tiếng một người khác, rồi đưa vào đúng đường xử lý trò chuyện theo thời gian thực.
  */
-class SelfTest(private val context: Context) {
+class SelfTest(private val context: Context, private val script: List<String> = SCRIPT) {
     private val others = readWav(context.assets.open("demo/others.wav"))
     private var noiseAt = 0
     private var started = 0L
@@ -88,6 +88,8 @@ class SelfTest(private val context: Context) {
     lateinit var enrollment: FloatArray
         private set
 
+    val lineCount get() = script.size
+
     /** Tổng hợp giọng đọc mẫu và các câu thử. */
     fun prepare(onWarning: (String) -> Unit) {
         val dir = File(context.cacheDir, "selftest").apply { mkdirs() }
@@ -95,7 +97,7 @@ class SelfTest(private val context: Context) {
         try {
             val file = File(dir, "line.wav")
             enrollment = normalize(speaker.synthesize(ENROLL_TEXT, file))
-            lines = SCRIPT.map { normalize(speaker.synthesize(it, file)) }
+            lines = script.map { normalize(speaker.synthesize(it, file)) }
         } finally {
             speaker.shutdown()
             dir.deleteRecursively()
@@ -180,6 +182,16 @@ class SelfTest(private val context: Context) {
         private const val BLOCK = 800
         private const val TAG = "SelfTest"
         private const val NOISE_GAIN = 0.6f
+
+        /** Kịch bản thử Kho học tập: lệnh giọng nói thêm từ / câu theo nghĩa tiếng Việt, và một lệnh mơ hồ. */
+        val LEARNING_SCRIPT = listOf(
+            "Hãy chào mình bằng một câu tiếng Anh thật ngắn có nghĩa là chào đằng ấy.",
+            "Câu đó có nghĩa là gì?",
+            "Thêm từ có nghĩa đằng ấy vào danh sách từ cần học giúp tui.",
+            "Thêm cả câu có nghĩa chào đằng ấy vào câu cần học giúp tui nhé.",
+            "Thêm từ có nghĩa quả táo trong câu đó vào danh sách cần học.",
+            "Cho tui xem danh sách từ đang học.",
+        )
 
         val SCRIPT = listOf(
             "Xin chào, bạn có thể giới thiệu ngắn gọn về bản thân không?",

@@ -1,5 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../learning/learning.dart';
+import '../learning/learning_page.dart';
+import '../learning/save_sheet.dart';
 import 'conversation.dart';
 
 class ConversationPage extends StatefulWidget {
@@ -14,6 +17,7 @@ class ConversationPage extends StatefulWidget {
 
 class _ConversationPageState extends State<ConversationPage> {
   final ConversationController _chat = ConversationController();
+  final LearningController _learning = LearningController();
 
   @override
   void initState() {
@@ -30,13 +34,27 @@ class _ConversationPageState extends State<ConversationPage> {
   @override
   void dispose() {
     _chat.dispose();
+    _learning.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Trò chuyện')),
+      appBar: AppBar(
+        title: const Text('Trò chuyện'),
+        actions: [
+          IconButton(
+            tooltip: 'Kho học tập',
+            icon: const Icon(Icons.school_outlined),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => LearningPage(learning: _learning),
+              ),
+            ),
+          ),
+        ],
+      ),
       body: SafeArea(
         child: ListenableBuilder(
           listenable: _chat,
@@ -62,7 +80,9 @@ class _ConversationPageState extends State<ConversationPage> {
                   ),
                 ),
                 const Divider(height: 24),
-                Expanded(child: _Transcript(chat.messages)),
+                Expanded(
+                  child: _Transcript(chat.messages, learning: _learning),
+                ),
               ],
             );
           },
@@ -376,6 +396,12 @@ class _Controls extends StatelessWidget {
               'Tự kiểm tra bằng giọng máy đọc (không cần micro)',
             ),
           ),
+          TextButton(
+            onPressed: chat.connected && !chat.busyElsewhere
+                ? () => chat.start(selfTest: true, script: 'learning')
+                : null,
+            child: const Text('Tự kiểm tra Kho học tập (lệnh giọng nói)'),
+          ),
         ],
       );
     }
@@ -431,7 +457,9 @@ class _Controls extends StatelessWidget {
 }
 
 class _Transcript extends StatelessWidget {
-  const _Transcript(this.messages);
+  const _Transcript(this.messages, {required this.learning});
+
+  final LearningController learning;
 
   static String? _note(ChatMessage m) {
     if (m.fromUser) {
@@ -471,6 +499,28 @@ class _Transcript extends StatelessWidget {
       itemCount: messages.length,
       itemBuilder: (context, i) {
         final m = messages[messages.length - 1 - i];
+        if (m.isNote) {
+          // Thông báo nhỏ của app (đã lưu từ, AI đã dùng từ đang học...).
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.school_outlined, size: 14, color: colors.primary),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    m.text,
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: colors.primary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+        final canSave = !m.fromUser && m.text.isNotEmpty;
         final background = m.fromUser
             ? (m.sent
                   ? colors.primaryContainer
@@ -481,31 +531,50 @@ class _Transcript extends StatelessWidget {
             : colors.onSurface;
         return Align(
           alignment: m.fromUser ? Alignment.centerRight : Alignment.centerLeft,
-          child: Container(
-            margin: const EdgeInsets.symmetric(vertical: 4),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            constraints: BoxConstraints(
-              maxWidth: MediaQuery.sizeOf(context).width * 0.8,
-            ),
-            decoration: BoxDecoration(
-              color: background,
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(m.text, style: TextStyle(color: foreground)),
-                if (_note(m) case final note?)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 4),
-                    child: Text(
-                      note,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: colors.onSurfaceVariant,
+          child: GestureDetector(
+            // Nhấn giữ tin nhắn AI để lưu câu / chọn từ vào Kho học tập.
+            onLongPress: canSave
+                ? () => showSaveSheet(context, learning, m.text)
+                : null,
+            child: Container(
+              margin: const EdgeInsets.symmetric(vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              constraints: BoxConstraints(
+                maxWidth: MediaQuery.sizeOf(context).width * 0.8,
+              ),
+              decoration: BoxDecoration(
+                color: background,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(m.text, style: TextStyle(color: foreground)),
+                  if (_note(m) case final note?)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        note,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
                       ),
                     ),
-                  ),
-              ],
+                  if (canSave)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        icon: const Icon(Icons.bookmark_add_outlined, size: 18),
+                        label: const Text('Lưu'),
+                        onPressed: () =>
+                            showSaveSheet(context, learning, m.text),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
         );
