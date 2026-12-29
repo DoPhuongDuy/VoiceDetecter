@@ -5,6 +5,11 @@ import 'package:flutter/services.dart';
 
 import '../enrollment/enroll.dart';
 
+/// Bản release gọn: chỉ ARM64, chỉ model INT8, không có âm thanh mẫu (demo).
+/// Ẩn lựa chọn FP32 và mọi nút cần âm thanh mẫu. Debug và profile vẫn hiện đủ.
+/// Phía Kotlin dùng BuildConfig.RELEASE_LITE, đặt trong android/app/build.gradle.kts.
+const bool releaseLite = kReleaseMode;
+
 /// Cài đặt dùng chung nhiều màn hình, lưu trên máy (phía Kotlin).
 class AppSettings extends ChangeNotifier {
   AppSettings() {
@@ -26,6 +31,13 @@ class AppSettings extends ChangeNotifier {
   int recordMinSeconds = 6;
   int recordMaxSeconds = 30;
 
+  /// Số luồng ONNX của REAL-TSE và ECAPA, mặc định và số CPU khả dụng (lấy từ Kotlin).
+  int separatorThreads = 2;
+  int encoderThreads = 2;
+  int defaultSeparatorThreads = 2;
+  int defaultEncoderThreads = 2;
+  int cores = 1;
+
   Future<void> _load() async {
     final m = await _channel.invokeMapMethod<Object?, Object?>('appSettings');
     if (_closed) return;
@@ -37,7 +49,22 @@ class AppSettings extends ChangeNotifier {
     recordMaxSeconds = (d?['recordMaxSeconds'] as num? ?? recordMaxSeconds)
         .toInt();
     enrollConfig = EnrollConfig.fromMap(m?['enroll'] as Map<Object?, Object?>?);
+    _applyThreads(m, d);
     notifyListeners();
+  }
+
+  void _applyThreads(Map<Object?, Object?>? m, Map<Object?, Object?>? d) {
+    int read(Object? v, int fallback) => (v as num? ?? fallback).toInt();
+    cores = read(m?['cores'], cores).clamp(1, 0x7fffffff).toInt();
+    int limit(Object? v, int fallback) =>
+        read(v, fallback).clamp(1, cores).toInt();
+    defaultSeparatorThreads = limit(
+      d?['separatorThreads'],
+      defaultSeparatorThreads,
+    );
+    defaultEncoderThreads = limit(d?['encoderThreads'], defaultEncoderThreads);
+    separatorThreads = limit(m?['separatorThreads'], defaultSeparatorThreads);
+    encoderThreads = limit(m?['encoderThreads'], defaultEncoderThreads);
   }
 
   Future<void> setDeveloper(bool value) async {
@@ -61,6 +88,30 @@ class AppSettings extends ChangeNotifier {
     if (save) {
       await _channel.invokeMethod<void>('setEnrollSeconds', {'seconds': value});
     }
+  }
+
+  /// Kéo thanh trượt: đổi số hiện trên màn hình; [save] khi thả tay. Áp dụng từ phiên sau.
+  Future<void> setModelThreads({
+    int? separator,
+    int? encoder,
+    bool save = false,
+  }) async {
+    separatorThreads = separator ?? separatorThreads;
+    encoderThreads = encoder ?? encoderThreads;
+    notifyListeners();
+    if (save) {
+      await _channel.invokeMethod<void>('setModelThreads', {
+        'separator': separatorThreads,
+        'encoder': encoderThreads,
+      });
+    }
+  }
+
+  Future<void> resetModelThreads() async {
+    separatorThreads = defaultSeparatorThreads;
+    encoderThreads = defaultEncoderThreads;
+    notifyListeners();
+    await _channel.invokeMethod<void>('resetModelThreads');
   }
 
   @override

@@ -425,7 +425,7 @@ class _TakeSection extends StatelessWidget {
                   : 'Bắt đầu thu và tách giọng ${engine.selectedProfile!.name}',
             ),
           ),
-          if (developer) ...[
+          if (developer && !releaseLite) ...[
             const SizedBox(height: 20),
             const Text(
               'Mẫu dựng sẵn: giọng nam và giọng nữ nói cùng lúc. Chọn người cần tách:',
@@ -785,9 +785,13 @@ class _UtteranceList extends StatelessWidget {
             ),
           ),
           if (list.isEmpty)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 6),
-              child: Text('Không có câu nào được VAD chốt.'),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Text(
+                result.utterancesSkipped
+                    ? 'Phiên này chạy lúc tắt chế độ nhà phát triển nên chưa phân tích từng câu. Tách lại phiên để xem.'
+                    : 'Không có câu nào được VAD chốt.',
+              ),
             ),
           for (final u in list)
             Card(
@@ -970,8 +974,10 @@ class _AnswerBlock extends StatelessWidget {
         .map((u) => u.text)
         .join(' ');
     final all = result.utterances.map((u) => u.text).join(' ');
-    final keptScore = answer == null ? null : compareTranscript(answer, kept);
-    final allScore = answer == null || kept == all
+    final keptScore = answer == null || result.utterancesSkipped
+        ? null
+        : compareTranscript(answer, kept);
+    final allScore = answer == null || result.utterancesSkipped || kept == all
         ? null
         : compareTranscript(answer, all);
     return Padding(

@@ -43,6 +43,7 @@ class SeparationResult {
       answer = (m['answer'] as String?)?.trim().isEmpty ?? true
           ? null
           : (m['answer'] as String).trim(),
+      utterancesSkipped = m['utterancesSkipped'] as bool? ?? false,
       utterances = [
         for (final x in (m['utterances'] as List?) ?? const [])
           UtteranceCheck.fromMap(x as Map<Object?, Object?>),
@@ -104,6 +105,9 @@ class SeparationResult {
 
   /// Từng câu VAD chốt: quyết định lọc tiếng lọt và chữ STT (chạy trên máy, giống chuỗi Trò chuyện).
   final List<UtteranceCheck> utterances;
+
+  /// Phiên chạy lúc tắt chế độ nhà phát triển nên chưa phân tích từng câu.
+  final bool utterancesSkipped;
   final List<double> originalWave;
   final List<double> separatedWave;
 }

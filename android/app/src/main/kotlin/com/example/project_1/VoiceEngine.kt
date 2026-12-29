@@ -5,6 +5,7 @@ import com.example.project_1.conversation.*
 import com.example.project_1.enrollment.*
 import com.example.project_1.models.*
 import com.example.project_1.separation.*
+import com.example.project_1.monitoring.StatsFanout
 import com.example.project_1.monitoring.SystemStats
 import com.example.project_1.storage.*
 
@@ -52,6 +53,9 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
     private val filePlayer = FilePlayer(emit)
     private val stats = SystemStats(context)
     private var statsTimer: java.util.concurrent.ScheduledExecutorService? = null
+
+    /** Một nhịp đo RAM/CPU dùng chung cho giao diện và thông báo. */
+    private val statsFanout = StatsFanout(stats::sample)
     private var enrollName = "Tôi"
     private val player = Player(
         onPosition = { emit(mapOf("type" to "position", "value" to it)) },
@@ -84,6 +88,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
     private fun submit(action: () -> Unit) {
         worker.execute {
             try {
+                store.useThreads(modelThreads())
                 action()
             } catch (e: Throwable) {
                 Log.e(TAG, "Lỗi xử lý", e)
@@ -130,11 +135,13 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
     private val countdown = Countdown { ms, run -> main.postDelayed(run, ms) }
     private val enrollCache = File(context.cacheDir, "enroll").apply { deleteRecursively() } // bản nháp của lần chạy trước
     private val enrollDenoise = { x: FloatArray -> RnNoise().use { it.push(x) + it.finish() } }
-    private val enrollVad = { x: FloatArray -> SileroVad(store).push(x) }
+    private val enrollMemo = AnalysisMemo()
+    private val enrollVad = { x: FloatArray -> enrollMemo.vad(x) { SileroVad(store).push(it) } }
+    private val enrollEmbed = { x: FloatArray -> enrollMemo.embed(x) { encoder.embed(it) } }
     private val enrollProcessor = EnrollProcessor(enrollDenoise, enrollVad)
-    private val enrollEvaluator = EnrollEvaluator(enrollVad, encoder::embed)
+    private val enrollEvaluator = EnrollEvaluator(enrollVad, enrollEmbed)
     private val enrollDebugger = EnrollDebugger(enrollVad) { transcribe(recognizer(), it) }
-    private val enroller = Enroller(enrollCache, enrollProcessor, enrollEvaluator, enrollDebugger, encoder::embed, profiles::list)
+    private val enroller = Enroller(enrollCache, enrollProcessor, enrollEvaluator, enrollDebugger, enrollEmbed, profiles::list)
 
     /** Nguồn âm thanh thay cho micro, chỉ bản debug đặt được (để thử luồng thu mà không thu âm thật). */
     @Volatile var fakeMic: FloatArray? = null
@@ -146,9 +153,12 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
     private val appPrefs = context.getSharedPreferences("app", Context.MODE_PRIVATE)
 
     fun appSettings(): Map<String, Any?> = mapOf(
-        "developer" to appPrefs.getBoolean("developer", AppDefaults.DEVELOPER),
+        "developer" to developerMode(),
         "enroll" to enrollConfig().toMap(),
         "recordSeconds" to enrollRecordSeconds(),
+        "separatorThreads" to modelThreads().separator,
+        "encoderThreads" to modelThreads().encoder,
+        "cores" to cores,
         "defaults" to AppDefaults.toMap(),
     )
 
@@ -158,6 +168,25 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
 
     fun setEnrollRecordSeconds(seconds: Int) = enrollPrefs.edit()
         .putInt(RECORD_SECONDS, seconds.coerceIn(AppDefaults.ENROLL_RECORD_MIN_SECONDS, AppDefaults.ENROLL_RECORD_MAX_SECONDS)).apply()
+
+    /** Số luồng ONNX của REAL-TSE và ECAPA đã lưu, giới hạn theo số CPU. Có hiệu lực từ việc kế tiếp. */
+    fun modelThreads() = ThreadPlan(
+        appPrefs.getInt(SEPARATOR_THREADS, AppDefaults.SEPARATOR_THREADS),
+        appPrefs.getInt(ENCODER_THREADS, AppDefaults.ENCODER_THREADS),
+    ).clamped(cores)
+
+    fun setModelThreads(separator: Int, encoder: Int) {
+        val p = ThreadPlan(separator, encoder).clamped(cores)
+        appPrefs.edit().putInt(SEPARATOR_THREADS, p.separator).putInt(ENCODER_THREADS, p.encoder).apply()
+        Log.i(TAG, "Số luồng ONNX: REAL-TSE ${p.separator}, ECAPA ${p.encoder} (áp dụng từ phiên sau)")
+    }
+
+    /** Về mặc định: xóa giá trị đã lưu để theo AppDefaults. */
+    fun resetModelThreads() = appPrefs.edit().remove(SEPARATOR_THREADS).remove(ENCODER_THREADS).apply()
+
+    private val cores = Runtime.getRuntime().availableProcessors()
+
+    fun developerMode() = appPrefs.getBoolean("developer", AppDefaults.DEVELOPER)
 
     fun setDeveloper(on: Boolean) = appPrefs.edit().putBoolean("developer", on).apply()
 
@@ -171,6 +200,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         player.stop()
         filePlayer.stop()
         enrollName = name?.trim()?.takeIf { it.isNotEmpty() } ?: "Tôi"
+        worker.execute { enrollMemo.clear() }
         saveEnrollConfig(config)
         Log.i(TAG, "Đăng ký: bắt đầu đếm ngược")
         setState(State.COUNTDOWN)
@@ -311,6 +341,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             val profile = profiles.addEnrollment(d.name, d.rawFile, r.file, r.quality.speechSeconds, r.embedding!!, extra, debug)
             profiles.selectedId = profile.id
             enroller.discard()
+            enrollMemo.clear()
             emitProfiles()
             emit(mapOf("type" to "enrollSaved", "id" to profile.id))
             setState(State.IDLE)
@@ -339,7 +370,10 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
     fun closeEnroll() {
         cancelEnroll()
         filePlayer.stop()
-        worker.execute { enroller.discard() }
+        worker.execute {
+            enroller.discard()
+            enrollMemo.clear()
+        }
     }
 
     /** Xóa mẫu đang chọn (giữ cho tương thích với nút cũ). */
@@ -426,6 +460,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
      * (câu khác với câu trong đoạn trộn). Cùng một đoạn trộn mà đổi mẫu thì kết quả phải đổi theo.
      */
     fun runDemo(model: String, listen: Boolean, voice: String = "male") {
+        check(!AppDefaults.RELEASE_LITE) { "Bản này không có âm thanh mẫu" }
         check(state == State.IDLE) { "Đang bận" }
         player.stop()
         demoCancelled = false
@@ -531,7 +566,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         val output = Samples()
         var busyNanos = 0L
         var done = 0L
-        var waiting = FloatArray(0) // đầu vào chưa có đầu ra tương ứng
+        val waiting = SampleFifo() // đầu vào chưa có đầu ra tương ứng
         val delays = ArrayList<Int>()
         try {
             while (true) {
@@ -550,7 +585,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
                 output.add(voice)
                 if (block === END) break
                 input.add(block)
-                waiting += block
+                waiting.append(block)
                 if (voice.isEmpty()) continue
                 done += voice.size
                 monitor?.play(voice, done)
@@ -566,7 +601,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
                         "audible" to (monitor?.audible ?: false),
                     ),
                 )
-                waiting = waiting.copyOfRange(voice.size, waiting.size)
+                waiting.drop(voice.size)
             }
         } finally {
             monitor?.stop()
@@ -599,7 +634,10 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         }
 
         val gateOn = leakGateEnabled()
-        val utterances = try {
+        // Phân tích từng câu (VAD + LeakGate/ECAPA + STT cả phiên) chỉ hiện ở chế độ nhà phát triển.
+        // Tắt thì bỏ hẳn, không nạp STT; phiên vẫn lưu đủ âm thanh, chạy lại phiên khi bật để có phân tích.
+        val analyze = developerMode()
+        val utterances = if (!analyze) null else try {
             analyzeUtterances(mix, voice, embedding, filters, gateOn)
         } catch (e: Exception) {
             Log.w(TAG, "Không phân tích được từng câu: ${e.message}")
@@ -629,7 +667,8 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             "matches" to matches.map { it.toMap() },
             "mismatch" to mismatch,
             "leakGate" to gateOn,
-            "utterances" to utterances,
+            "utterances" to (utterances ?: emptyList()),
+            "utterancesSkipped" to (utterances == null),
         )
         val sessionId = try {
             val meta = org.json.JSONObject(result.filterValues { it !is Double || it.isFinite() })
@@ -711,7 +750,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         }
         for ((i, p) in probs.withIndex()) {
             val post = voice.copyOfRange(i * frame, (i + 1) * frame)
-            gate?.observe(FrameStats(p, FrameStats.rmsDb(post), FrameStats.rmsDb(pre.copyOfRange(i * frame, (i + 1) * frame))), post)
+            gate?.observe(FrameStats(p, FrameStats.rmsDb(post), FrameStats.rmsDb(pre, i * frame, (i + 1) * frame)), post)
             segmenter.accept(post, p) { handle(it, i) }
         }
         segmenter.reset { handle(it, probs.size - 1) } // câu còn dở ở cuối bản thu
@@ -943,13 +982,21 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
     // ---- Theo dõi RAM/CPU ----
 
     /** Bật/tắt gửi số đo RAM/CPU mỗi giây cho giao diện. */
-    @Synchronized
     fun watchStats(on: Boolean) {
-        statsTimer?.shutdownNow()
-        statsTimer = null
-        if (!on) return
-        statsTimer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor().also {
-            it.scheduleWithFixedDelay({ emit(stats.sample()) }, 0, 1, java.util.concurrent.TimeUnit.SECONDS)
+        statsFanout.toUi = if (on) emit else null
+        updateStatsTimer()
+    }
+
+    /** Chạy một nhịp đo mỗi giây khi giao diện hoặc thông báo cần; không ai cần thì dừng. */
+    @Synchronized
+    private fun updateStatsTimer() {
+        if (!statsFanout.active) {
+            statsTimer?.shutdownNow()
+            statsTimer = null
+        } else if (statsTimer == null) {
+            statsTimer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor().also {
+                it.scheduleWithFixedDelay({ statsFanout.tick() }, 0, 1, java.util.concurrent.TimeUnit.SECONDS)
+            }
         }
     }
 
@@ -1053,6 +1100,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
                 // Nạp phần chạy trên máy song song với lúc dò mạng.
                 val local = thread(name = "chat-preload") {
                     worker.submit {
+                        store.useThreads(modelThreads())
                         store.session("separator_int8.onnx")
                         store.session("silero_vad.onnx", threads = 1)
                     }.get()
@@ -1128,6 +1176,8 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
      */
     fun startConversation(model: String, silenceMs: Int, selfTest: Boolean = false, sendAudio: Boolean = false, script: String? = null) {
         check(state == State.IDLE) { "Đang bận" }
+        // Tự kiểm tra đọc âm thanh mẫu (demo/*.wav), không có trong bản release gọn.
+        check(!(selfTest && AppDefaults.RELEASE_LITE)) { "Bản này không có âm thanh mẫu để tự kiểm tra" }
         val apiKey = settings.getString(KEY, null) ?: error("Hãy nhập Gemini API key trước")
         val test = if (selfTest) SelfTest(context, if (script == "learning") SelfTest.LEARNING_SCRIPT else SelfTest.SCRIPT) else null
         val saved = if (test == null) selectedProfile("Trò chuyện").embedding else null
@@ -1305,25 +1355,20 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
 
     /** Trạng thái trò chuyện cho thông báo (Đang nghe, Đang nghĩ…). */
     @Volatile private var statusText = "Đang nghe"
-    private var statusTimer: java.util.concurrent.ScheduledExecutorService? = null
 
     /** Cập nhật thông báo cố định: trạng thái + RAM/CPU của app (để theo dõi khi chạy nền). */
-    private fun pushStatus() {
+    private fun pushStatus(sample: Map<String, Any?>? = null) {
         if (!serviceOn) return
-        val s = stats.sample()
+        // Dùng số đo chung gần nhất, không đo riêng (đo riêng làm khoảng đo CPU của giao diện bị lệch).
+        val s = sample ?: statsFanout.latestOrSample()
         val ram = "RAM %.0f MB (%.1f%%)".format(s["appRamMb"] as Double, s["appRamPercent"] as Double)
         val cpu = (s["appCpuPercent"] as Double?)?.let { "CPU %.0f%%".format(it) } ?: "CPU …"
         Notices.updateStatus(context, statusText, "Trò chuyện · $ram · $cpu")
     }
 
-    @Synchronized
     private fun watchStatus(on: Boolean) {
-        statusTimer?.shutdownNow()
-        statusTimer = null
-        if (!on) return
-        statusTimer = Executors.newSingleThreadScheduledExecutor().also {
-            it.scheduleWithFixedDelay({ pushStatus() }, 2, 2, java.util.concurrent.TimeUnit.SECONDS)
-        }
+        statsFanout.toNotice = if (on) { s -> pushStatus(s) } else null
+        updateStatsTimer()
     }
 
     /**
@@ -1352,7 +1397,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         // Tắt lọc thì không tạo gì cả: không đồng bộ, không tính RMS, không LeakGate, không ECAPA.
         val tap = if (gateOn) AlignedTap(SAMPLE_RATE * 3) else null
         val gate = if (gateOn) LeakGate() else null
-        var frames = FloatArray(0)
+        val frames = SampleFifo()
         var lagLogged = 0L
         fun updateHearing() {
             if (hearing != segmenter.inSpeech) {
@@ -1366,7 +1411,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             if (block === PAUSE || block === YIELD) {
                 // YIELD: micro bị lấy giữa chừng, câu đang nói dở không đủ nên bỏ.
                 segmenter.reset(discard = block === YIELD, out = asr::push)
-                frames = FloatArray(0)
+                frames.clear()
                 tap?.reset()
                 gate?.reset()
                 separator = StreamingSeparator(store, "separator_$model.onnx", embedding)
@@ -1389,16 +1434,15 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             val voice = denoiser?.push(separatedRaw) ?: separatedRaw
             if (voice.isEmpty()) continue
             val probs = vad.push(voice)
-            frames += voice
+            frames.append(voice)
             var peak = 0f
             for (p in probs) {
-                val frame = frames.copyOfRange(0, SileroVad.FRAME)
-                frames = frames.copyOfRange(SileroVad.FRAME, frames.size)
+                val frame = frames.take(SileroVad.FRAME)
                 peak = max(peak, p)
                 if (!listening) break
                 // Số liệu khung: mức sau / trước REAL-TSE trên đúng cùng một đoạn thời gian.
                 if (gate != null && tap != null) {
-                    gate.observe(FrameStats(p, FrameStats.rmsDb(frame), FrameStats.rmsDb(tap.take(SileroVad.FRAME))), frame)
+                    gate.observe(FrameStats(p, FrameStats.rmsDb(frame), tap.takeRmsDb(SileroVad.FRAME)), frame)
                 }
                 segmenter.accept(frame, p) { segment ->
                     when (segment) {
@@ -1473,10 +1517,12 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             // Đo CPU/RAM mỗi giây bằng bộ đo của app.
             val cpu = ArrayList<Double>()
             val ram = ArrayList<Double>()
+            // Bộ đo riêng: không làm lệch khoảng đo CPU của thanh RAM/CPU và thông báo.
+            val benchStats = SystemStats(context)
             val sampler = Executors.newSingleThreadScheduledExecutor()
-            stats.sample()
+            benchStats.sample()
             sampler.scheduleWithFixedDelay({
-                val s = stats.sample()
+                val s = benchStats.sample()
                 (s["appCpuPercent"] as Double?)?.let { cpu += it }
                 ram += s["appRamMb"] as Double
             }, 1, 1, java.util.concurrent.TimeUnit.SECONDS)
@@ -1554,6 +1600,12 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         peak.toDouble()
     }
 
+    private fun peaks(x: SampleFifo, size: Int) = DoubleArray((size + LIVE_STEP - 1) / LIVE_STEP) { p ->
+        var peak = 0f
+        for (i in p * LIVE_STEP until minOf((p + 1) * LIVE_STEP, size, x.size)) peak = max(peak, abs(x[i]))
+        peak.toDouble()
+    }
+
     fun play(useSeparated: Boolean) {
         check(state == State.IDLE && original.isNotEmpty()) { "Chưa có gì để nghe" }
         filePlayer.stop()
@@ -1628,6 +1680,8 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         const val DEFAULT_MODEL = AppDefaults.GEMINI_MODEL
         const val SPEECH_RATE = "speech_rate"
         const val RECORD_SECONDS = "recordSeconds"
+        const val SEPARATOR_THREADS = "separatorThreads"
+        const val ENCODER_THREADS = "encoderThreads"
         val END = FloatArray(0)
     }
 }

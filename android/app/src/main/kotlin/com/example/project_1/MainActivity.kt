@@ -56,7 +56,9 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun handle(voice: VoiceEngine, call: MethodCall, result: MethodChannel.Result) {
-        fun model() = call.argument<String>("model") ?: AppDefaults.SEPARATOR_MODEL
+        // Bản release gọn chỉ có INT8 trong gói: luôn dùng INT8, bỏ qua yêu cầu FP32.
+        fun model() = if (AppDefaults.RELEASE_LITE) AppDefaults.RELEASE_SEPARATOR_MODEL
+        else call.argument<String>("model") ?: AppDefaults.SEPARATOR_MODEL
         fun listen() = call.argument<Boolean>("listen") ?: false
         when (call.method) {
             "isEnrolled" -> return result.success(voice.isEnrolled)
@@ -83,6 +85,11 @@ class MainActivity : FlutterActivity() {
             "closeEnroll" -> voice.closeEnroll()
             "appSettings" -> return result.success(voice.appSettings())
             "setEnrollSeconds" -> voice.setEnrollRecordSeconds(call.argument<Int>("seconds") ?: AppDefaults.ENROLL_RECORD_SECONDS)
+            "setModelThreads" -> voice.setModelThreads(
+                call.argument<Int>("separator") ?: AppDefaults.SEPARATOR_THREADS,
+                call.argument<Int>("encoder") ?: AppDefaults.ENCODER_THREADS,
+            )
+            "resetModelThreads" -> voice.resetModelThreads()
             "setDeveloper" -> voice.setDeveloper(call.argument<Boolean>("on") ?: true)
             "setEnrollConfig" -> voice.saveEnrollConfig(EnrollConfig.fromMap(call.argument<Map<*, *>>("config")))
             "openEnrollment" -> voice.openEnrollment(call.argument<String>("id")!!)

@@ -212,7 +212,7 @@ class _Controls extends StatelessWidget {
             const SizedBox(height: 8),
             Text(blocker, textAlign: TextAlign.center),
           ],
-          if (developer) ...[
+          if (developer && !releaseLite) ...[
             TextButton(
               onPressed: chat.connected && !chat.busyElsewhere
                   ? () => chat.start(selfTest: true)

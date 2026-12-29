@@ -71,6 +71,8 @@ class SettingsPage extends StatelessWidget {
                 if (settings.developer) ...[
                   const SizedBox(height: 16),
                   _EnrollSettings(settings, busy: engine.busy),
+                  const SizedBox(height: 16),
+                  _ThreadSettings(settings),
                 ],
                 const Divider(height: 40),
                 const _Title(Icons.forum, 'Trò chuyện'),
@@ -130,16 +132,17 @@ class _SeparationSettings extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SegmentedButton<SeparatorModel>(
-          segments: const [
-            ButtonSegment(value: SeparatorModel.int8, label: Text('Nhanh')),
-            ButtonSegment(value: SeparatorModel.fp32, label: Text('Gốc')),
-          ],
-          selected: {engine.model},
-          onSelectionChanged: engine.busy
-              ? null
-              : (s) => engine.selectModel(s.single),
-        ),
+        if (!releaseLite)
+          SegmentedButton<SeparatorModel>(
+            segments: const [
+              ButtonSegment(value: SeparatorModel.int8, label: Text('Nhanh')),
+              ButtonSegment(value: SeparatorModel.fp32, label: Text('Gốc')),
+            ],
+            selected: {engine.model},
+            onSelectionChanged: engine.busy
+                ? null
+                : (s) => engine.selectModel(s.single),
+          ),
         if (notes)
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
@@ -297,6 +300,73 @@ class _EnrollSettings extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      ],
+    );
+  }
+}
+
+/// Số luồng ONNX của từng model, chỉ hiện ở chế độ nhà phát triển. Lưu khi thả tay, áp dụng từ phiên sau.
+class _ThreadSettings extends StatelessWidget {
+  const _ThreadSettings(this.settings);
+
+  final AppSettings settings;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cores = settings.cores;
+    Widget row(String label, int value, void Function(int, bool) set) => Row(
+      children: [
+        Expanded(flex: 2, child: Text(label)),
+        Expanded(
+          flex: 3,
+          child: cores <= 1
+              ? const SizedBox.shrink()
+              : Slider(
+                  value: value.clamp(1, cores).toDouble(),
+                  min: 1,
+                  max: cores.toDouble(),
+                  divisions: cores - 1,
+                  label: '$value luồng',
+                  semanticFormatterCallback: (_) => '$label $value luồng',
+                  onChanged: (v) => set(v.round(), false),
+                  onChangeEnd: (v) => set(v.round(), true),
+                ),
+        ),
+        SizedBox(width: 40, child: Text('$value', textAlign: TextAlign.end)),
+      ],
+    );
+    final isDefault =
+        settings.separatorThreads == settings.defaultSeparatorThreads &&
+        settings.encoderThreads == settings.defaultEncoderThreads;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('Số luồng ONNX', style: theme.textTheme.titleMedium),
+        Text(
+          'Từ 1 đến $cores CPU của máy. Áp dụng từ phiên tách hoặc trò chuyện kế tiếp. Silero VAD luôn 1 luồng, STT 2 luồng.',
+          style: theme.textTheme.bodySmall,
+        ),
+        row(
+          'Tách giọng REAL-TSE',
+          settings.separatorThreads,
+          (v, save) => settings.setModelThreads(separator: v, save: save),
+        ),
+        row(
+          'So giọng ECAPA',
+          settings.encoderThreads,
+          (v, save) => settings.setModelThreads(encoder: v, save: save),
+        ),
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton.icon(
+            icon: const Icon(Icons.restore),
+            label: Text(
+              'Về mặc định: ${settings.defaultSeparatorThreads} và ${settings.defaultEncoderThreads} luồng',
+            ),
+            onPressed: isDefault ? null : settings.resetModelThreads,
+          ),
         ),
       ],
     );
