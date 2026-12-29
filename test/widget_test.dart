@@ -53,24 +53,33 @@ void main() {
 
   testWidgets('từ chối quyền micro thì báo lỗi và không thu', (tester) async {
     await start(tester, microphone: false);
-    await tester.tap(find.text('Đăng ký giọng'));
+    await tester.tap(find.text('Đăng ký mẫu mới'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Bắt đầu thu âm'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Cần quyền micro'), findsOneWidget);
     expect(calls.map((c) => c.method), isNot(contains('startEnroll')));
   });
 
-  testWidgets('tự dừng đăng ký khi đủ thời gian', (tester) async {
+  testWidgets('đếm ngược có nút hủy, rời màn hình thì báo dừng', (tester) async {
     await start(tester);
-    sink.success({'type': 'state', 'value': 'enrolling', 'enrolled': false});
-    await tester.pump();
-    await tester.pump();
-    for (var i = 0; i < 12; i++) {
-      await tester.pump(const Duration(seconds: 1));
-    }
-    expect(calls.map((c) => c.method), contains('finishEnroll'));
-    sink.success({'type': 'state', 'value': 'idle', 'enrolled': true});
+    await tester.tap(find.text('Đăng ký mẫu mới'));
     await tester.pumpAndSettle();
-    expect(find.text('Bắt đầu thu'), findsOneWidget);
+    await tester.tap(find.text('Bắt đầu thu âm'));
+    await tester.pumpAndSettle();
+    expect(calls.map((c) => c.method), contains('startEnroll'));
+    sink.success({'type': 'state', 'value': 'countdown', 'enrolled': false});
+    sink.success({'type': 'enrollCountdown', 'left': 3});
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('3'), findsOneWidget);
+    await tester.tap(find.text('Hủy'));
+    await tester.pump();
+    expect(calls.map((c) => c.method), contains('cancelEnroll'));
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(calls.map((c) => c.method), contains('closeEnroll'));
+    expect(calls.map((c) => c.method), isNot(contains('debugEnroll')));
   });
 
   testWidgets('hiện kết quả và đổi bản khi đang phát', (tester) async {

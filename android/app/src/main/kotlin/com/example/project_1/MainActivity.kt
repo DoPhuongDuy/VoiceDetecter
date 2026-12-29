@@ -2,6 +2,7 @@ package com.example.project_1
 
 import com.example.project_1.audio.*
 import com.example.project_1.conversation.*
+import com.example.project_1.enrollment.*
 import com.example.project_1.models.*
 import com.example.project_1.separation.*
 
@@ -77,7 +78,16 @@ class MainActivity : FlutterActivity() {
             "chatStatus" -> return result.success(voice.chatStatus())
             "setSendAudio" -> voice.setSendAudio(call.argument<Boolean>("value") ?: false)
             "prepare" -> voice.prepare(model())
-            "startEnroll" -> voice.startEnroll(call.argument<String>("name"))
+            "startEnroll" -> voice.startEnroll(call.argument<String>("name"), EnrollConfig.fromMap(call.argument<Map<*, *>>("config")))
+            "cancelEnroll" -> voice.cancelEnroll()
+            "closeEnroll" -> voice.closeEnroll()
+            "enrollConfig" -> return result.success(voice.enrollConfig().toMap())
+            "openEnrollment" -> voice.openEnrollment(call.argument<String>("id")!!)
+            "reprocessEnroll" -> voice.reprocessEnroll(EnrollConfig.fromMap(call.argument<Map<*, *>>("config")))
+            "debugEnroll" -> voice.debugEnroll()
+            "setEnrollAnswer" -> voice.setEnrollAnswer(call.argument<String>("text") ?: "")
+            "playEnroll" -> return result.success(voice.playEnroll(call.argument<Boolean>("processed") ?: false))
+            "saveEnroll" -> voice.saveEnroll()
             "profiles" -> return result.success(voice.profilesStatus())
             "selectProfile" -> voice.selectProfile(call.argument<String>("id")!!)
             "deleteProfile" -> voice.deleteProfile(call.argument<String>("id")!!)
@@ -126,10 +136,20 @@ class MainActivity : FlutterActivity() {
         result.success(null)
     }
 
-    /** Bài đo lọc tiếng lọt, chỉ cho bản debug: adb shell am start -n <app>/.MainActivity --ez leakBench true|false */
+    /**
+     * Bài đo, chỉ cho bản debug: adb shell am start -n <app>/.MainActivity với
+     * --ez leakBench true|false (lọc tiếng lọt), --es enrollBench configs|store|sessions:8,9 (đăng ký),
+     * --es fakeMic enroll (dùng âm thanh dựng sẵn thay micro khi đăng ký; chuỗi rỗng để tắt).
+     */
     private fun runBenchIfAsked(intent: android.content.Intent?) {
         val debuggable = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
-        if (!debuggable || intent?.hasExtra("leakBench") != true) return
+        if (!debuggable) return
+        intent?.getStringExtra("fakeMic")?.let { engine?.useFakeMic(it) }
+        intent?.getStringExtra("enrollBench")?.let { mode ->
+            intent.removeExtra("enrollBench")
+            main.postDelayed({ runCatching { engine?.runEnrollBench(mode) }.onFailure { android.util.Log.w("EnrollBench", "Không chạy được: ${it.message}") } }, 3000)
+        }
+        if (intent?.hasExtra("leakBench") != true) return
         val on = intent.getBooleanExtra("leakBench", true)
         intent.removeExtra("leakBench")
         main.postDelayed({ runCatching { engine?.runLeakBench(on) }.onFailure { android.util.Log.w("LeakBench", "Không chạy được: ${it.message}") } }, 3000)
