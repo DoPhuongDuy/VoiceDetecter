@@ -2,14 +2,20 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../settings/settings_page.dart';
 import 'learning.dart';
 import 'save_sheet.dart';
 
 /// Kho học tập: từ cần học, từ đã học, câu cần học.
 class LearningPage extends StatefulWidget {
-  const LearningPage({super.key, required this.learning});
+  const LearningPage({
+    super.key,
+    required this.learning,
+    required this.onOpenSettings,
+  });
 
   final LearningController learning;
+  final VoidCallback onOpenSettings;
 
   @override
   State<LearningPage> createState() => _LearningPageState();
@@ -54,16 +60,7 @@ class _LearningPageState extends State<LearningPage> {
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Kho học tập'),
-          actions: [
-            IconButton(
-              tooltip: 'Cài đặt Kho học tập',
-              icon: const Icon(Icons.tune),
-              onPressed: () => showDialog<void>(
-                context: context,
-                builder: (_) => _SettingsDialog(learning: learning),
-              ),
-            ),
-          ],
+          actions: [SettingsButton(onPressed: widget.onOpenSettings)],
           bottom: PreferredSize(
             preferredSize: const Size.fromHeight(112),
             child: ListenableBuilder(
@@ -573,71 +570,6 @@ class _SentenceEditorState extends State<_SentenceEditor> {
             } else {
               setState(() => _error = error);
             }
-          },
-          child: const Text('Lưu'),
-        ),
-      ],
-    );
-  }
-}
-
-/// Cài đặt: số từ chọn ngẫu nhiên mỗi lượt, số câu trả lời để coi là đã học.
-class _SettingsDialog extends StatefulWidget {
-  const _SettingsDialog({required this.learning});
-
-  final LearningController learning;
-
-  @override
-  State<_SettingsDialog> createState() => _SettingsDialogState();
-}
-
-class _SettingsDialogState extends State<_SettingsDialog> {
-  late int _perReply = widget.learning.wordsPerReply;
-  late int _toLearn = widget.learning.usesToLearn;
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Cài đặt Kho học tập'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text('Số từ đang học AI thử dùng mỗi lượt: $_perReply'),
-          Slider(
-            value: _perReply.toDouble(),
-            max: 10,
-            divisions: 10,
-            label: '$_perReply',
-            onChanged: (v) => setState(() => _perReply = v.round()),
-          ),
-          Text('Số câu trả lời có từ để coi là đã học: $_toLearn'),
-          Slider(
-            value: _toLearn.toDouble(),
-            min: 1,
-            max: 20,
-            divisions: 19,
-            label: '$_toLearn',
-            onChanged: (v) => setState(() => _toLearn = v.round()),
-          ),
-          Text(
-            'Mỗi câu trả lời chỉ tính tối đa 1 lần cho mỗi từ, và chỉ khi từ thật sự có trong câu.',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Hủy'),
-        ),
-        FilledButton(
-          onPressed: () async {
-            await widget.learning.saveSettings(
-              wordsPerReply: _perReply,
-              usesToLearn: _toLearn,
-            );
-            if (context.mounted) Navigator.pop(context);
           },
           child: const Text('Lưu'),
         ),

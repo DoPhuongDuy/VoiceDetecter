@@ -3,27 +3,31 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../enrollment/enroll_page.dart';
-import '../storage/files_page.dart';
+import '../settings/app_settings.dart';
+import '../settings/settings_page.dart';
 import '../storage/score_view.dart';
 import '../storage/test_data.dart';
 import '../storage/transcript_compare.dart';
 import 'voice_engine.dart';
 
 class VoicePage extends StatefulWidget {
-  const VoicePage({super.key});
+  const VoicePage({
+    super.key,
+    required this.settings,
+    required this.engine,
+    required this.onOpenSettings,
+  });
+
+  final AppSettings settings;
+  final VoiceEngine engine;
+  final VoidCallback onOpenSettings;
 
   @override
   State<VoicePage> createState() => _VoicePageState();
 }
 
 class _VoicePageState extends State<VoicePage> {
-  final VoiceEngine _engine = VoiceEngine();
-
-  @override
-  void dispose() {
-    _engine.dispose();
-    super.dispose();
-  }
+  VoiceEngine get _engine => widget.engine;
 
   @override
   Widget build(BuildContext context) {
@@ -32,23 +36,14 @@ class _VoicePageState extends State<VoicePage> {
       resizeToAvoidBottomInset: false,
       appBar: AppBar(
         title: const Text('Tách giọng của tôi'),
-        actions: [
-          IconButton(
-            tooltip: 'Tệp âm thanh đã lưu',
-            icon: const Icon(Icons.folder_open),
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => FilesPage(engine: _engine),
-              ),
-            ),
-          ),
-        ],
+        actions: [SettingsButton(onPressed: widget.onOpenSettings)],
       ),
       body: SafeArea(
         child: ListenableBuilder(
-          listenable: _engine,
+          listenable: Listenable.merge([_engine, widget.settings]),
           builder: (context, _) {
             final result = _engine.result;
+            final developer = widget.settings.developer;
             // Cột không lười (không gỡ mục khuất màn hình), tránh lỗi gỡ widget khi màn hình đổi cỡ.
             return SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
@@ -58,15 +53,21 @@ class _VoicePageState extends State<VoicePage> {
                   if (_engine.error case final message?) _ErrorBanner(message),
                   if (_engine.warning case final message?)
                     _WarningBanner(message),
-                  _ProfilesSection(_engine),
+                  _ProfilesSection(
+                    _engine,
+                    settings: widget.settings,
+                    onOpenSettings: widget.onOpenSettings,
+                  ),
                   const Divider(height: 40),
-                  _TakeSection(_engine),
+                  _TakeSection(_engine, developer: developer),
                   if (result != null) ...[
                     const Divider(height: 40),
-                    _ResultSection(_engine, result),
+                    _ResultSection(_engine, result, developer: developer),
                   ],
-                  const Divider(height: 40),
-                  _SessionsSection(_engine),
+                  if (developer) ...[
+                    const Divider(height: 40),
+                    _SessionsSection(_engine),
+                  ],
                 ],
               ),
             );
@@ -101,7 +102,9 @@ class _Heading extends StatelessWidget {
   const _Heading(this.title, this.description);
 
   final String title;
-  final String description;
+
+  /// null: không hiện chú thích.
+  final String? description;
 
   @override
   Widget build(BuildContext context) {
@@ -112,13 +115,15 @@ class _Heading extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(title, style: theme.textTheme.titleLarge),
-          const SizedBox(height: 4),
-          Text(
-            description,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
+          if (description case final text?) ...[
+            const SizedBox(height: 4),
+            Text(
+              text,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
             ),
-          ),
+          ],
         ],
       ),
     );
@@ -127,15 +132,26 @@ class _Heading extends StatelessWidget {
 
 /// Các mẫu giọng đã đăng ký: chọn người cần tách, thêm mẫu mới, xóa mẫu.
 class _ProfilesSection extends StatelessWidget {
-  const _ProfilesSection(this.engine);
+  const _ProfilesSection(
+    this.engine, {
+    required this.settings,
+    required this.onOpenSettings,
+  });
 
   final VoiceEngine engine;
+  final AppSettings settings;
+  final VoidCallback onOpenSettings;
 
   void _enroll(BuildContext context, {VoiceProfile? from}) {
     engine.warning = null;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => EnrollPage(engine: engine, from: from),
+        builder: (_) => EnrollPage(
+          engine: engine,
+          settings: settings,
+          onOpenSettings: onOpenSettings,
+          from: from,
+        ),
       ),
     );
   }
@@ -150,8 +166,10 @@ class _ProfilesSection extends StatelessWidget {
         _Heading(
           'Mẫu giọng',
           selected == null
-              ? 'Chưa có mẫu nào. Mỗi người tự nói tự nhiên ${VoiceEngine.enrollSeconds} giây ở chỗ yên tĩnh.'
-              : 'Đang tách giọng của ${selected.name} (${selected.label}). '
+              ? 'Chưa có mẫu nào. Mỗi người tự nói tự nhiên ${settings.recordSeconds} giây ở chỗ yên tĩnh.'
+              : !settings.developer
+              ? null
+              : 'Đang tách giọng của ${selected.title}. '
                     'Chọn mẫu khác để tách người khác. Mẫu chỉ lưu trên điện thoại này.',
         ),
         RadioGroup<String>(
@@ -188,11 +206,14 @@ class _ProfilesSection extends StatelessWidget {
       [
         _date(p.createdAt),
         if (p.seconds > 0) '${p.seconds.toStringAsFixed(0)} giây có tiếng',
-        p.enrollLabel ?? (p.highPass ? 'có lọc thông cao 80 Hz' : 'không lọc'),
-        if (p.similarityToSelected case final s?)
-          'giống mẫu đang chọn ${s.toStringAsFixed(2)}',
+        if (settings.developer) ...[
+          p.enrollLabel ??
+              (p.highPass ? 'có lọc thông cao 80 Hz' : 'không lọc'),
+          if (p.similarityToSelected case final s?)
+            'giống mẫu đang chọn ${s.toStringAsFixed(2)}',
+        ],
       ].join(' · '),
-      style: p.similarityToSelected != null && p.similarityToSelected! >= 0.6
+      style: settings.developer && (p.similarityToSelected ?? 0) >= 0.6
           ? TextStyle(color: theme.colorScheme.error)
           : null,
     ),
@@ -348,9 +369,10 @@ class _WarningBanner extends StatelessWidget {
 }
 
 class _TakeSection extends StatelessWidget {
-  const _TakeSection(this.engine);
+  const _TakeSection(this.engine, {required this.developer});
 
   final VoiceEngine engine;
+  final bool developer;
 
   @override
   Widget build(BuildContext context) {
@@ -360,72 +382,20 @@ class _TakeSection extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const _Heading(
+        _Heading(
           'Thử trong chỗ ồn',
-          'Để người khác nói cùng lúc với bạn, rồi nghe xem app có giữ lại đúng giọng bạn không.',
+          developer
+              ? 'Để người khác nói cùng lúc với bạn, rồi nghe xem app có giữ lại đúng giọng bạn không.'
+              : null,
         ),
-        SegmentedButton<SeparatorModel>(
-          segments: const [
-            ButtonSegment(
-              value: SeparatorModel.int8,
-              label: Text('Nhanh (int8)'),
-            ),
-            ButtonSegment(
-              value: SeparatorModel.fp32,
-              label: Text('Gốc (fp32)'),
-            ),
-          ],
-          selected: {engine.model},
-          onSelectionChanged: engine.busy
-              ? null
-              : (s) => engine.selectModel(s.single),
-        ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Nghe trực tiếp'),
-          subtitle: const Text(
-            'Khi thu bằng micro, cần đeo tai nghe để tiếng không dội lại.',
+        // Chỉnh trong Cài đặt.
+        if (developer) ...[
+          Text(
+            'Đang dùng: ${engine.activeFeatures.join(' · ')}',
+            style: Theme.of(context).textTheme.bodySmall,
           ),
-          value: engine.listenLive,
-          onChanged: engine.busy ? null : (v) => engine.setListenLive(value: v),
-        ),
-        CheckboxListTile(
-          contentPadding: EdgeInsets.zero,
-          controlAffinity: ListTileControlAffinity.leading,
-          title: const Text('Lọc thông cao 80 Hz'),
-          subtitle: const Text(
-            'Giảm tiếng gió, tiếng ù trước khi tách. Đăng ký mẫu giọng có cấu hình riêng.',
-          ),
-          value: engine.highPass,
-          onChanged: engine.busy ? null : (v) => engine.setFilters(highPass: v),
-        ),
-        CheckboxListTile(
-          contentPadding: EdgeInsets.zero,
-          controlAffinity: ListTileControlAffinity.leading,
-          title: const Text('RNNoise sau khi tách'),
-          subtitle: const Text(
-            'Dọn tiếng ồn nền còn sót trong giọng đã tách. So A/B: tích hoặc bỏ tích '
-            'rồi chọn “Tách lại” ở một phiên đã lưu.',
-          ),
-          value: engine.rnnoise,
-          onChanged: engine.busy ? null : (v) => engine.setFilters(rnnoise: v),
-        ),
-        CheckboxListTile(
-          contentPadding: EdgeInsets.zero,
-          controlAffinity: ListTileControlAffinity.leading,
-          title: const Text('Lọc tiếng người khác lọt vào'),
-          subtitle: const Text(
-            'Theo từng câu: bỏ câu mà tách giọng đã gần như xóa hết; nghi ngờ và câu đủ dài thì so giọng bằng ECAPA. '
-            'Kết quả từng câu hiện ở phần Kết quả.',
-          ),
-          value: engine.leakGate,
-          onChanged: engine.busy ? null : (v) => engine.setLeakGate(v ?? true),
-        ),
-        Text(
-          'Các bộ lọc này dùng cho cả tab Trò chuyện.',
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
-        const SizedBox(height: 8),
+          const SizedBox(height: 8),
+        ],
         if (recording || demo) ...[
           _LiveSection(
             engine,
@@ -452,28 +422,30 @@ class _TakeSection extends StatelessWidget {
             label: Text(
               engine.selectedProfile == null
                   ? 'Đăng ký hoặc chọn mẫu giọng trước đã'
-                  : 'Bắt đầu thu (tách giọng ${engine.selectedProfile!.name})',
+                  : 'Bắt đầu thu và tách giọng ${engine.selectedProfile!.name}',
             ),
           ),
-          const SizedBox(height: 20),
-          const Text(
-            'Mẫu dựng sẵn: giọng nam và giọng nữ nói cùng lúc. Chọn người cần tách:',
-          ),
-          const SizedBox(height: 8),
-          SegmentedButton<String>(
-            segments: const [
-              ButtonSegment(value: 'male', label: Text('Giọng nam')),
-              ButtonSegment(value: 'female', label: Text('Giọng nữ')),
-            ],
-            selected: {engine.demoVoice},
-            onSelectionChanged: engine.busy
-                ? null
-                : (s) => engine.setDemoVoice(s.single),
-          ),
-          TextButton(
-            onPressed: engine.busy ? null : engine.runDemo,
-            child: const Text('Chạy mẫu dựng sẵn'),
-          ),
+          if (developer) ...[
+            const SizedBox(height: 20),
+            const Text(
+              'Mẫu dựng sẵn: giọng nam và giọng nữ nói cùng lúc. Chọn người cần tách:',
+            ),
+            const SizedBox(height: 8),
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(value: 'male', label: Text('Giọng nam')),
+                ButtonSegment(value: 'female', label: Text('Giọng nữ')),
+              ],
+              selected: {engine.demoVoice},
+              onSelectionChanged: engine.busy
+                  ? null
+                  : (s) => engine.setDemoVoice(s.single),
+            ),
+            TextButton(
+              onPressed: engine.busy ? null : engine.runDemo,
+              child: const Text('Chạy mẫu dựng sẵn'),
+            ),
+          ],
         ],
       ],
     );
@@ -521,9 +493,12 @@ class _LiveSection extends StatelessWidget {
 }
 
 class _ResultSection extends StatelessWidget {
-  const _ResultSection(this.engine, this.result);
+  const _ResultSection(this.engine, this.result, {required this.developer});
 
   final VoiceEngine engine;
+
+  /// Hiện số đo, từng câu STT và đáp án.
+  final bool developer;
   final SeparationResult result;
 
   static String _percent(double v) => '${(v.clamp(0, 1) * 100).round()}%';
@@ -541,11 +516,13 @@ class _ResultSection extends StatelessWidget {
       children: [
         _Heading(
           'Kết quả',
-          [
-            if (result.profileName case final n?)
-              'Tách giọng: $n ${result.profileLabel ?? ''}',
-            'Đổi qua lại khi đang phát để nghe khác biệt.',
-          ].join('. '),
+          !developer
+              ? null
+              : [
+                  if (result.profileName case final n?)
+                    'Tách giọng: $n ${result.profileLabel ?? ''}',
+                  'Đổi qua lại khi đang phát để nghe khác biệt.',
+                ].join('. '),
         ),
         for (final isSeparated in [false, true]) ...[
           _Waveform(
@@ -592,46 +569,48 @@ class _ResultSection extends StatelessWidget {
               ? 'Không đủ tiếng nói để đo'
               : '${_percent(before)} → ${_percent(after)}',
         ),
-        if (sdrBefore != null && sdrAfter != null)
-          _Metric(
-            'Độ sạch so với bản gốc (SI-SDR)',
-            '${_db(sdrBefore)} → ${_db(sdrAfter)}',
-          ),
-        _UtteranceList(engine, result),
-        _AnswerBlock(engine, result),
-        _Metric(
-          'Tốc độ xử lý',
-          realTime
-              ? 'Nhanh gấp ${(1 / result.realTimeFactor).toStringAsFixed(1)} lần thời gian thực'
-              : 'Chậm hơn thời gian thực ${result.realTimeFactor.toStringAsFixed(1)} lần',
-        ),
-        _Metric(
-          'Bộ lọc',
-          [
-            result.highPass ? 'Thông cao 80 Hz: bật' : 'Thông cao 80 Hz: tắt',
-            result.leakGate ? 'Lọc tiếng lọt: bật' : 'Lọc tiếng lọt: tắt',
-            if (result.rnnoise)
-              'RNNoise: bật${result.denoiseRtf == null ? '' : ', tốn ${(result.denoiseRtf! * 100).toStringAsFixed(1)}% thời gian thực'}'
-            else
-              'RNNoise: tắt',
-          ].join('\n'),
-        ),
-        if (result.matches.isNotEmpty)
-          _Metric(
-            'Kết quả giống mẫu nào (cao nhất trước)',
-            [
-              for (final m in result.matches.take(4))
-                '${m.name} ${m.label}: ${m.similarity.toStringAsFixed(2)}',
-            ].join('\n'),
-          ),
         if (result.mismatch)
           Text(
             'Kết quả giống người khác hơn người đã chọn: model có thể đang tách nhầm người.',
             style: TextStyle(color: colors.error),
           ),
-        _Metric('Độ trễ của thuật toán', '${result.latencyMs} ms'),
-        if (result.liveDelayMs case final delay?)
-          _Metric('Độ trễ khi chạy trực tiếp', '$delay ms'),
+        if (developer) ...[
+          if (sdrBefore != null && sdrAfter != null)
+            _Metric(
+              'Độ sạch so với bản gốc, SI-SDR',
+              '${_db(sdrBefore)} → ${_db(sdrAfter)}',
+            ),
+          _UtteranceList(engine, result),
+          _AnswerBlock(engine, result),
+          _Metric(
+            'Tốc độ xử lý',
+            realTime
+                ? 'Nhanh gấp ${(1 / result.realTimeFactor).toStringAsFixed(1)} lần thời gian thực'
+                : 'Chậm hơn thời gian thực ${result.realTimeFactor.toStringAsFixed(1)} lần',
+          ),
+          _Metric(
+            'Bộ lọc',
+            [
+              result.highPass ? 'Thông cao 80 Hz: bật' : 'Thông cao 80 Hz: tắt',
+              result.leakGate ? 'Lọc tiếng lọt: bật' : 'Lọc tiếng lọt: tắt',
+              if (result.rnnoise)
+                'RNNoise: bật${result.denoiseRtf == null ? '' : ', tốn ${(result.denoiseRtf! * 100).toStringAsFixed(1)}% thời gian thực'}'
+              else
+                'RNNoise: tắt',
+            ].join('\n'),
+          ),
+          if (result.matches.isNotEmpty)
+            _Metric(
+              'Kết quả giống mẫu nào',
+              [
+                for (final m in result.matches.take(4))
+                  '${m.name} ${m.label}: ${m.similarity.toStringAsFixed(2)}',
+              ].join('\n'),
+            ),
+          _Metric('Độ trễ của thuật toán', '${result.latencyMs} ms'),
+          if (result.liveDelayMs case final delay?)
+            _Metric('Độ trễ khi chạy trực tiếp', '$delay ms'),
+        ],
       ],
     );
   }
@@ -800,7 +779,7 @@ class _UtteranceList extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            'Từng câu (VAD → lọc tiếng lọt → STT trên máy)',
+            'Từng câu',
             style: theme.textTheme.bodySmall?.copyWith(
               color: colors.onSurfaceVariant,
             ),
@@ -808,9 +787,7 @@ class _UtteranceList extends StatelessWidget {
           if (list.isEmpty)
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 6),
-              child: Text(
-                'Không có câu nào được VAD chốt (hoặc phiên cũ chưa có phân tích).',
-              ),
+              child: Text('Không có câu nào được VAD chốt.'),
             ),
           for (final u in list)
             Card(
@@ -1006,7 +983,7 @@ class _AnswerBlock extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  'Đáp án (chữ đúng bạn đã nói)',
+                  'Đáp án',
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
@@ -1041,9 +1018,8 @@ class _AnswerBlock extends StatelessWidget {
                 ),
               ),
             if (keptScore != null)
-              ScoreView('Chữ gửi STT (sau lọc tiếng lọt)', keptScore),
-            if (allScore != null)
-              ScoreView('Chữ STT của mọi câu (kể cả câu bị bỏ)', allScore),
+              ScoreView('Chữ sau lọc tiếng lọt', keptScore),
+            if (allScore != null) ScoreView('Chữ STT của mọi câu', allScore),
           ],
         ],
       ),

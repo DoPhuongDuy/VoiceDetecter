@@ -1,5 +1,6 @@
 package com.example.project_1.learning
 
+import com.example.project_1.AppDefaults
 import java.util.Locale
 import kotlin.random.Random
 
@@ -49,9 +50,9 @@ class Sentence(
 
 class LearningSettings(
     /** Số từ đang học được chọn ngẫu nhiên đưa vào mỗi lượt trả lời. */
-    var wordsPerReply: Int = 2,
+    var wordsPerReply: Int = AppDefaults.WORDS_PER_REPLY,
     /** Số câu trả lời AI khác nhau có chứa từ để coi là đã học. */
-    var usesToLearn: Int = 3,
+    var usesToLearn: Int = AppDefaults.USES_TO_LEARN,
 )
 
 enum class AddWordOutcome { ADDED, NEW_MEANING, EXISTS_LEARNING, EXISTS_LEARNED }

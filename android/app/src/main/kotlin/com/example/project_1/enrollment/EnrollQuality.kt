@@ -178,19 +178,73 @@ fun adviceFor(raw: QualityReport, processed: QualityReport, similar: Pair<String
         if (level == Level.WARN || level == Level.BAD) out += Advice(level, text)
     }
     val f = { v: Double? -> "%.1f".format(java.util.Locale.ROOT, v) }
-    add(EnrollLimits.speech(processed.speechSeconds), "Chỉ có ${f(processed.speechSeconds)} giây lời. Hãy thu lại và nói liên tục gần hết ${EnrollLimits.RECORD_SECONDS} giây.")
+    add(EnrollLimits.speech(processed.speechSeconds), "Chỉ có ${f(processed.speechSeconds)} giây lời. Hãy thu lại và nói liên tục gần hết thời gian ghi âm.")
     if (processed.speechSeconds < raw.speechSeconds * 0.7) {
         out += Advice(Level.WARN, "Bộ xử lý làm mất ${f(raw.speechSeconds - processed.speechSeconds)} giây lời so với bản gốc. Thử tắt bớt một bước rồi chạy lại.")
     }
-    add(EnrollLimits.snr(raw.snrDb), "Tiếng nền lớn so với giọng (SNR bản gốc khoảng ${f(raw.snrDb)} dB). Hãy thu ở chỗ yên hơn hoặc nói gần micro hơn.")
-    add(EnrollLimits.clipping(raw.clippingPercent), "Âm thanh bị vỡ (${"%.2f".format(java.util.Locale.ROOT, raw.clippingPercent)}% mẫu chạm đỉnh). Hãy nói nhỏ hơn hoặc để máy xa miệng hơn.")
-    add(EnrollLimits.wind(processed.windPercent), "Có tiếng gió hoặc tiếng ù trầm (${f(processed.windPercent)}% thời gian). Hãy tránh gió, hoặc bật thông cao 80 Hz rồi chạy lại.")
+    add(EnrollLimits.snr(raw.snrDb), "Tiếng nền lớn so với giọng. Hãy thu ở chỗ yên hơn hoặc nói gần micro hơn.")
+    add(EnrollLimits.clipping(raw.clippingPercent), "Âm thanh bị vỡ. Hãy nói nhỏ hơn hoặc để máy xa miệng hơn.")
+    add(EnrollLimits.wind(processed.windPercent), "Có tiếng gió hoặc tiếng ù trầm. Hãy thu ở chỗ không có gió.")
     if (raw.speechRmsDb != null && raw.speechRmsDb < EnrollLimits.QUIET_SPEECH_DBFS) {
-        out += Advice(Level.WARN, "Giọng thu được rất nhỏ (${f(raw.speechRmsDb)} dBFS). Hãy nói gần micro hơn.")
+        out += Advice(Level.WARN, "Giọng thu được rất nhỏ. Hãy nói gần micro hơn.")
     }
-    add(EnrollLimits.consistency(processed.consistency), "Các đoạn trong bản thu không thật giống cùng một giọng (${"%.2f".format(java.util.Locale.ROOT, processed.consistency)}). Có thể có người khác nói chen hoặc nhiều tiếng ồn; hãy nghe lại.")
+    add(EnrollLimits.consistency(processed.consistency), "Các đoạn trong bản thu không thật giống cùng một giọng. Có thể có người khác nói chen hoặc nhiều tiếng ồn. Hãy thu lại khi chỉ có một mình bạn nói.")
     similar?.let { (who, s) ->
         out += Advice(Level.WARN, "Mẫu này giống mẫu của $who tới ${"%.2f".format(java.util.Locale.ROOT, s)}. Có thể lẫn giọng người đó, hoặc hai giọng khó phân biệt.")
     }
     return out
 }
+
+/** Nhận xét chung cho người dùng thường: một kết luận và các ý giải thích, không cần đọc bảng số đo. */
+class Verdict(val level: Level, val title: String, val notes: List<Advice>) {
+    fun toMap(): Map<String, Any?> = mapOf("level" to level.name, "title" to title, "notes" to notes.map { it.toMap() })
+}
+
+/**
+ * Kết luận từ số đo gốc và sau xử lý. Mức chung là mức xấu nhất trong [advice] (cùng luật với trang chi tiết).
+ * Tiếng nền chấm theo bản GỐC: RNNoise làm nền im đi nhưng không trả lại giọng đã bị ồn che.
+ */
+fun verdictFor(raw: QualityReport, processed: QualityReport, advice: List<Advice>, blocked: Boolean): Verdict {
+    val f = { v: Double? -> "%.1f".format(java.util.Locale.ROOT, v) }
+    val notes = ArrayList(advice)
+    fun note(level: Level, text: String) { notes += Advice(level, text) }
+
+    if (processed.consistency != null && raw.consistency != null && raw.consistency - processed.consistency > CONSISTENCY_DROP) {
+        note(Level.WARN, "Sau xử lý, giọng kém đồng nhất hơn bản gốc. Thử tắt bớt một bước xử lý trong Cài đặt.")
+    }
+    val worst = notes.map { it.level }
+
+    if (EnrollLimits.speech(processed.speechSeconds) == Level.GOOD && processed.speechSeconds >= raw.speechSeconds * 0.7) {
+        note(Level.GOOD, "Đủ lời nói: bản gốc ${f(raw.speechSeconds)} giây, sau xử lý ${f(processed.speechSeconds)} giây.")
+    }
+    when (EnrollLimits.snr(raw.snrDb)) {
+        Level.GOOD -> note(Level.GOOD, "Bản gốc ít tiếng nền.")
+        Level.UNKNOWN -> note(Level.UNKNOWN, "Chưa đánh giá được tiếng nền: ${raw.snrNote}.")
+        else -> if (processed.snrDb != null && processed.snrDb - raw.snrDb!! >= SNR_GAIN_DB) {
+            note(Level.UNKNOWN, "Xử lý đã làm tiếng nền nhỏ đi nhiều, nhưng phần ồn lẫn vào giọng thì vẫn còn ảnh hưởng, nên vẫn chấm theo bản gốc.")
+        }
+    }
+    if (EnrollLimits.wind(processed.windPercent) == Level.GOOD) {
+        val before = EnrollLimits.wind(raw.windPercent)
+        note(Level.GOOD, if (before == Level.WARN || before == Level.BAD) "Bản gốc có tiếng gió hoặc tiếng ù, xử lý đã lọc gần hết." else "Không có tiếng gió đáng kể.")
+    }
+    if (EnrollLimits.clipping(raw.clippingPercent) == Level.GOOD) note(Level.GOOD, "Âm thanh không bị vỡ.")
+    when (EnrollLimits.consistency(processed.consistency)) {
+        Level.GOOD -> note(Level.GOOD, "Cả bản thu nghe như cùng một giọng.")
+        Level.UNKNOWN -> note(Level.UNKNOWN, "Chưa kiểm tra được giọng có đồng nhất không: ${processed.consistencyNote}.")
+        else -> {}
+    }
+
+    val missing = raw.snrDb == null || processed.consistency == null
+    val (level, title) = when {
+        blocked -> Level.BAD to "Mẫu chưa dùng được"
+        Level.BAD in worst -> Level.BAD to "Chất lượng kém, nên thu lại"
+        Level.WARN in worst -> Level.WARN to "Dùng được nhưng chưa tốt"
+        missing -> Level.WARN to "Chưa đủ dữ liệu để kết luận"
+        else -> Level.GOOD to "Mẫu có chất lượng tốt"
+    }
+    return Verdict(level, title, notes)
+}
+
+private const val CONSISTENCY_DROP = 0.05
+private const val SNR_GAIN_DB = 6.0

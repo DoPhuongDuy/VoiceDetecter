@@ -1,0 +1,51 @@
+package com.example.project_1
+
+import com.example.project_1.enrollment.EnrollConfig
+
+/**
+ * Mọi cài đặt mặc định khi mới cài app, gom về một chỗ. Sửa ở đây là đủ: giao diện Flutter đọc lại từ đây.
+ * Chỉ áp dụng cho máy chưa từng lưu cài đặt đó; máy đã dùng app thì giữ cài đặt đã lưu.
+ */
+object AppDefaults {
+    // ---- Chung ----
+    /** Chế độ nhà phát triển: hiện số đo, chú thích kỹ thuật, Debug và phiên test đã lưu. */
+    const val DEVELOPER = false
+
+    // ---- Tách giọng (một phần dùng chung cho Trò chuyện) ----
+    /** "int8" = Nhanh, "fp32" = Gốc. Trò chuyện luôn dùng int8. Không lưu: mỗi lần mở app lại về giá trị này. */
+    const val SEPARATOR_MODEL = "int8"
+    /** Phát giọng đã tách ra loa trong lúc thu. Không lưu. */
+    const val LISTEN_LIVE = true
+    const val HIGH_PASS = true
+    const val RNNOISE = true
+    const val LEAK_GATE = true
+
+    // ---- Đăng ký mẫu giọng ----
+    /** Bốn bước xử lý trước khi tạo mẫu: thông cao 80 Hz, RNNoise, Silero VAD, RMS Gate. */
+    val ENROLL_CONFIG = EnrollConfig(highPass = true, rnnoise = true, vad = true, rmsGate = true)
+    const val ENROLL_RECORD_SECONDS = 12
+    const val ENROLL_RECORD_MIN_SECONDS = 6
+    const val ENROLL_RECORD_MAX_SECONDS = 30
+
+    // ---- Trò chuyện ----
+    const val GEMINI_MODEL = "gemini-3.5-flash-lite"
+    const val SPEECH_RATE = 1f
+    /** false = gửi văn bản, true = gửi giọng nói. Không lưu. */
+    const val SEND_AUDIO = false
+    /** Chờ im lặng bao lâu thì coi là nói xong câu. Không lưu. */
+    const val SILENCE_MS = 700
+
+    // ---- Học tập ----
+    const val WORDS_PER_REPLY = 2
+    const val USES_TO_LEARN = 3
+
+    /** Phần giao diện Flutter cần biết. */
+    fun toMap(): Map<String, Any?> = mapOf(
+        "separatorModel" to SEPARATOR_MODEL,
+        "listenLive" to LISTEN_LIVE,
+        "sendAudio" to SEND_AUDIO,
+        "silenceMs" to SILENCE_MS,
+        "recordMinSeconds" to ENROLL_RECORD_MIN_SECONDS,
+        "recordMaxSeconds" to ENROLL_RECORD_MAX_SECONDS,
+    )
+}

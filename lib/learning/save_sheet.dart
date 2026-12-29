@@ -89,7 +89,7 @@ class _SaveSheetState extends State<_SaveSheet> {
               Text('Lưu vào Kho học tập', style: theme.textTheme.titleLarge),
               const SizedBox(height: 4),
               Text(
-                'Tích câu muốn lưu. Chạm vào một từ để lưu từ đó, hoặc bôi đen một đoạn rồi chọn "Lưu vào Từ cần học" (dùng cho tiếng Nhật, Trung...). App tự tra nghĩa theo câu.',
+                'Tích câu muốn lưu. Chạm vào một từ để lưu từ đó, hoặc bôi đen một đoạn rồi chọn "Lưu vào Từ cần học". App tự tra nghĩa theo câu.',
                 style: theme.textTheme.bodySmall,
               ),
               const SizedBox(height: 8),

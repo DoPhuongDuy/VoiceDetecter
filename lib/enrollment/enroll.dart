@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../separation/voice_engine.dart' show voiceEvents;
+import '../settings/app_settings.dart';
 
 double? _num(Object? v) => (v as num?)?.toDouble();
 
@@ -47,6 +48,15 @@ class EnrollConfig {
   };
 
   bool get anyOn => highPass || rnnoise || vad || rmsGate;
+
+  String get label => anyOn
+      ? [
+          if (highPass) 'thông cao 80 Hz',
+          if (rnnoise) 'RNNoise',
+          if (vad) 'Silero VAD',
+          if (rmsGate) 'RMS Gate',
+        ].join(' → ')
+      : 'không xử lý, dùng nguyên bản thu gốc';
 
   @override
   bool operator ==(Object other) =>
@@ -120,6 +130,21 @@ class EnrollAdvice {
   final String text;
 }
 
+/// Nhận xét chung về bản thu, rút ra từ số đo gốc và sau xử lý.
+class EnrollVerdict {
+  EnrollVerdict.fromMap(Map<Object?, Object?> m)
+    : level = QualityLevel.parse(m['level']),
+      title = m['title']! as String,
+      notes = [
+        for (final n in m['notes']! as List)
+          EnrollAdvice.fromMap(n as Map<Object?, Object?>),
+      ];
+
+  final QualityLevel level;
+  final String title;
+  final List<EnrollAdvice> notes;
+}
+
 /// Chữ STT của một nhánh khi chạy Debug.
 class DebugBranch {
   DebugBranch.fromMap(Map<Object?, Object?> m)
@@ -153,6 +178,7 @@ class EnrollDraft {
         for (final a in m['advice']! as List)
           EnrollAdvice.fromMap(a as Map<Object?, Object?>),
       ],
+      verdict = EnrollVerdict.fromMap(m['verdict']! as Map<Object?, Object?>),
       stepMs = {
         for (final e in (m['stepMs']! as Map).entries)
           e.key as String: _num(e.value)!,
@@ -176,6 +202,7 @@ class EnrollDraft {
   final bool canSave;
   final String? blockReason;
   final List<EnrollAdvice> advice;
+  final EnrollVerdict verdict;
   final Map<String, double> stepMs;
   final double evalMs;
   final double embedMs;
@@ -205,18 +232,19 @@ class EnrollMetrics {
 
 /// Điều khiển màn hình đăng ký. Sống đúng bằng màn hình: đóng màn hình là hủy mọi việc chưa xong.
 class EnrollController extends ChangeNotifier {
-  EnrollController() {
+  EnrollController(this.settings) {
     _events = voiceEvents.listen(_onEvent);
-    unawaited(_loadConfig());
   }
+
+  final AppSettings settings;
 
   static const _channel = MethodChannel('voice_extractor');
   late final StreamSubscription<Object?> _events;
   bool _closed = false;
   bool _debugging = false;
 
-  /// Cấu hình đang chọn trên màn hình; có thể khác cấu hình của kết quả đang xem.
-  EnrollConfig config = const EnrollConfig();
+  /// Cấu hình đang chọn trong Cài đặt; có thể khác cấu hình của kết quả đang xem.
+  EnrollConfig get config => settings.enrollConfig;
   EnrollDraft? draft;
   EnrollMetrics? metrics;
   EnrollMetrics? debugMetrics;
@@ -230,13 +258,6 @@ class EnrollController extends ChangeNotifier {
 
   bool get configChanged => draft != null && draft!.config != config;
 
-  Future<void> _loadConfig() async {
-    final m = await _channel.invokeMapMethod<Object?, Object?>('enrollConfig');
-    if (_closed || draft != null) return;
-    config = EnrollConfig.fromMap(m);
-    notifyListeners();
-  }
-
   void _onEvent(Object? event) {
     final e = event! as Map<Object?, Object?>;
     switch (e['type']) {
@@ -245,7 +266,6 @@ class EnrollController extends ChangeNotifier {
       case 'enrollDraft':
         final m = e['draft']! as Map<Object?, Object?>;
         draft = EnrollDraft.fromMap(m);
-        config = draft!.config;
         rawPath = null;
         processedPath = null;
         if (m['metrics'] case final Map<Object?, Object?> x) {
@@ -301,11 +321,6 @@ class EnrollController extends ChangeNotifier {
 
   Future<void> open(String profileId) =>
       _call<void>('openEnrollment', {'id': profileId});
-
-  void setConfig(EnrollConfig value) {
-    config = value;
-    notifyListeners();
-  }
 
   Future<void> reprocess() =>
       _call<void>('reprocessEnroll', {'config': config.toMap()});

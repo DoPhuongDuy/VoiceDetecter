@@ -140,9 +140,28 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
     @Volatile var fakeMic: FloatArray? = null
 
     /** Cấu hình xử lý của phần đăng ký, lưu riêng với bộ lọc của các tab khác. */
-    fun enrollConfig() = EnrollConfig.fromMap(enrollPrefs.all)
+    fun enrollConfig() = EnrollConfig.fromMap(enrollPrefs.all, AppDefaults.ENROLL_CONFIG)
 
-    private fun saveEnrollConfig(c: EnrollConfig) = enrollPrefs.edit()
+    /** Cài đặt chung của app: chế độ nhà phát triển (chỉ ẩn/hiện giao diện) và cấu hình xử lý mẫu. */
+    private val appPrefs = context.getSharedPreferences("app", Context.MODE_PRIVATE)
+
+    fun appSettings(): Map<String, Any?> = mapOf(
+        "developer" to appPrefs.getBoolean("developer", AppDefaults.DEVELOPER),
+        "enroll" to enrollConfig().toMap(),
+        "recordSeconds" to enrollRecordSeconds(),
+        "defaults" to AppDefaults.toMap(),
+    )
+
+    /** Thời gian ghi âm mẫu giọng, lưu cùng cấu hình đăng ký. */
+    fun enrollRecordSeconds() = enrollPrefs.getInt(RECORD_SECONDS, AppDefaults.ENROLL_RECORD_SECONDS)
+        .coerceIn(AppDefaults.ENROLL_RECORD_MIN_SECONDS, AppDefaults.ENROLL_RECORD_MAX_SECONDS)
+
+    fun setEnrollRecordSeconds(seconds: Int) = enrollPrefs.edit()
+        .putInt(RECORD_SECONDS, seconds.coerceIn(AppDefaults.ENROLL_RECORD_MIN_SECONDS, AppDefaults.ENROLL_RECORD_MAX_SECONDS)).apply()
+
+    fun setDeveloper(on: Boolean) = appPrefs.edit().putBoolean("developer", on).apply()
+
+    fun saveEnrollConfig(c: EnrollConfig) = enrollPrefs.edit()
         .putBoolean("highPass", c.highPass).putBoolean("rnnoise", c.rnnoise)
         .putBoolean("vad", c.vad).putBoolean("rmsGate", c.rmsGate).apply()
 
@@ -172,7 +191,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         if (state != State.COUNTDOWN) return
         val samples = Samples()
         enrollment = samples
-        var left = EnrollLimits.RECORD_SECONDS * SAMPLE_RATE
+        var left = enrollRecordSeconds() * SAMPLE_RATE
         val take = { block: FloatArray ->
             if (left > 0) {
                 samples.add(if (block.size > left) block.copyOf(left) else block)
@@ -181,7 +200,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
                 if (left <= 0) main.post { if (enrollment === samples) finishEnroll() }
             }
         }
-        Log.i(TAG, "Đăng ký: hết đếm ngược, mở micro")
+        Log.i(TAG, "Đăng ký: hết đếm ngược, mở micro, thu ${left / SAMPLE_RATE} giây")
         val fake = fakeMic
         if (fake == null) startRecorder(take) else thread(name = "fake-mic") {
             for (at in 0 until fake.size step DEMO_BLOCK) {
@@ -791,10 +810,10 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
 
     private val audioPrefs = context.getSharedPreferences("audio", Context.MODE_PRIVATE)
 
-    /** Thông cao 80 Hz trước REAL-TSE, RNNoise sau REAL-TSE. Mặc định tắt cả hai. */
+    /** Thông cao 80 Hz trước REAL-TSE, RNNoise sau REAL-TSE. Mặc định khi mới cài nằm ở AppDefaults. */
     fun filterSettings() = FilterSettings(
-        highPass = audioPrefs.getBoolean("highPass", false),
-        rnnoise = audioPrefs.getBoolean("rnnoise", false),
+        highPass = audioPrefs.getBoolean("highPass", AppDefaults.HIGH_PASS),
+        rnnoise = audioPrefs.getBoolean("rnnoise", AppDefaults.RNNOISE),
     )
 
     fun setFilters(highPass: Boolean, rnnoise: Boolean) {
@@ -940,7 +959,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         return mapOf(
             "keyHint" to key?.takeLast(4),
             "model" to settings.getString(MODEL, DEFAULT_MODEL),
-            "speechRate" to settings.getFloat(SPEECH_RATE, 1f).toDouble(),
+            "speechRate" to settings.getFloat(SPEECH_RATE, AppDefaults.SPEECH_RATE).toDouble(),
             "models" to settings.getString(MODELS, null)?.split(',')?.filter { it.isNotEmpty() }.orEmpty(),
         )
     }
@@ -1039,7 +1058,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
                     }.get()
                     recognizer()
                     val voice = speaker ?: Speaker(context, ::warn).also { speaker = it }
-                    voice.rate = settings.getFloat(SPEECH_RATE, 1f)
+                    voice.rate = settings.getFloat(SPEECH_RATE, AppDefaults.SPEECH_RATE)
                     voice.warmUp()
                 }
                 var picked: String? = null
@@ -1522,7 +1541,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
     }
 
     /** Lọc tiếng người khác lọt vào trong Trò chuyện (mặc định bật). */
-    fun leakGateEnabled() = audioPrefs.getBoolean("leakGate", true)
+    fun leakGateEnabled() = audioPrefs.getBoolean("leakGate", AppDefaults.LEAK_GATE)
 
     fun setLeakGate(on: Boolean) {
         audioPrefs.edit().putBoolean("leakGate", on).apply()
@@ -1606,8 +1625,9 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         const val KEY = "api_key"
         const val MODEL = "model"
         const val MODELS = "models"
-        const val DEFAULT_MODEL = "gemini-flash-latest"
+        const val DEFAULT_MODEL = AppDefaults.GEMINI_MODEL
         const val SPEECH_RATE = "speech_rate"
+        const val RECORD_SECONDS = "recordSeconds"
         val END = FloatArray(0)
     }
 }

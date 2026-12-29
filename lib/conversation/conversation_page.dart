@@ -1,23 +1,37 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../learning/learning.dart';
-import '../learning/learning_page.dart';
 import '../learning/save_sheet.dart';
+import '../settings/app_settings.dart';
+import '../settings/settings_page.dart';
 import 'conversation.dart';
 
 class ConversationPage extends StatefulWidget {
-  const ConversationPage({super.key, this.active = true});
+  const ConversationPage({
+    super.key,
+    this.active = true,
+    required this.settings,
+    required this.chat,
+    required this.learning,
+    required this.onOpenSettings,
+  });
 
   /// Tab đang mở; lần đầu mở thì bắt đầu kết nối chat.
   final bool active;
+
+  final AppSettings settings;
+  final ConversationController chat;
+
+  /// Kho học tập dùng chung với tab Học tập.
+  final LearningController learning;
+  final VoidCallback onOpenSettings;
 
   @override
   State<ConversationPage> createState() => _ConversationPageState();
 }
 
 class _ConversationPageState extends State<ConversationPage> {
-  final ConversationController _chat = ConversationController();
-  final LearningController _learning = LearningController();
+  ConversationController get _chat => widget.chat;
 
   @override
   void initState() {
@@ -32,32 +46,15 @@ class _ConversationPageState extends State<ConversationPage> {
   }
 
   @override
-  void dispose() {
-    _chat.dispose();
-    _learning.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Trò chuyện'),
-        actions: [
-          IconButton(
-            tooltip: 'Kho học tập',
-            icon: const Icon(Icons.school_outlined),
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => LearningPage(learning: _learning),
-              ),
-            ),
-          ),
-        ],
+        actions: [SettingsButton(onPressed: widget.onOpenSettings)],
       ),
       body: SafeArea(
         child: ListenableBuilder(
-          listenable: _chat,
+          listenable: Listenable.merge([_chat, widget.settings]),
           builder: (context, _) {
             final chat = _chat;
             return Column(
@@ -71,17 +68,14 @@ class _ConversationPageState extends State<ConversationPage> {
                       if (chat.error case final message?)
                         _Banner(message, error: true),
                       if (chat.warning case final message?) _Banner(message),
-                      if (!chat.running) _KeyCard(chat),
                       if (chat.hasKey) _LinkStatus(chat),
-                      _SendMode(chat),
-                      _SpeechRate(chat),
-                      _Controls(chat),
+                      _Controls(chat, developer: widget.settings.developer),
                     ],
                   ),
                 ),
                 const Divider(height: 24),
                 Expanded(
-                  child: _Transcript(chat.messages, learning: _learning),
+                  child: _Transcript(chat.messages, learning: widget.learning),
                 ),
               ],
             );
@@ -118,111 +112,6 @@ class _Banner extends StatelessWidget {
   }
 }
 
-/// Nhập, kiểm tra và đổi Gemini API key; chọn model.
-class _KeyCard extends StatefulWidget {
-  const _KeyCard(this.chat);
-
-  final ConversationController chat;
-
-  @override
-  State<_KeyCard> createState() => _KeyCardState();
-}
-
-class _KeyCardState extends State<_KeyCard> {
-  final _key = TextEditingController();
-  bool _editing = false;
-
-  @override
-  void dispose() {
-    _key.dispose();
-    super.dispose();
-  }
-
-  Future<void> _save() async {
-    await widget.chat.save(key: _key.text);
-    if (widget.chat.error == null) {
-      _key.clear();
-      setState(() => _editing = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final chat = widget.chat;
-    final theme = Theme.of(context);
-    if (!chat.hasKey || _editing) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          TextField(
-            controller: _key,
-            obscureText: true,
-            autocorrect: false,
-            enableSuggestions: false,
-            decoration: const InputDecoration(
-              labelText: 'Gemini API key',
-              helperText: 'Chỉ lưu trên điện thoại này và chỉ gửi tới Google.',
-              border: OutlineInputBorder(),
-            ),
-            onSubmitted: (_) => _save(),
-          ),
-          const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: [
-              if (_editing)
-                TextButton(
-                  onPressed: () => setState(() => _editing = false),
-                  child: const Text('Hủy'),
-                ),
-              FilledButton(
-                onPressed: chat.saving ? null : _save,
-                child: Text(chat.saving ? 'Đang kiểm tra…' : 'Lưu key'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-        ],
-      );
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                'Gemini key •••• ${chat.keyHint}',
-                style: theme.textTheme.bodyLarge,
-              ),
-            ),
-            TextButton(
-              onPressed: () => setState(() => _editing = true),
-              child: const Text('Đổi'),
-            ),
-            TextButton(onPressed: chat.forgetKey, child: const Text('Xóa')),
-          ],
-        ),
-        if (chat.models.isNotEmpty)
-          DropdownButtonFormField<String>(
-            initialValue: chat.models.contains(chat.model) ? chat.model : null,
-            isExpanded: true,
-            decoration: const InputDecoration(
-              labelText: 'Model',
-              border: OutlineInputBorder(),
-            ),
-            items: [
-              for (final m in chat.models)
-                DropdownMenuItem(value: m, child: Text(m)),
-            ],
-            onChanged: chat.saving ? null : (m) => chat.save(model: m),
-          ),
-        const SizedBox(height: 12),
-      ],
-    );
-  }
-}
-
 /// Trạng thái kết nối chat, kèm nút thử lại khi lỗi.
 class _LinkStatus extends StatelessWidget {
   const _LinkStatus(this.chat);
@@ -242,7 +131,7 @@ class _LinkStatus extends StatelessWidget {
       ),
       ChatLink.ready => (
         Icon(Icons.cloud_done, color: colors.primary, size: 20),
-        'Đã kết nối ${chat.linkModel} (${chat.linkLatencyMs} ms)',
+        'Đã kết nối ${chat.linkModel} · ${chat.linkLatencyMs} ms',
       ),
       ChatLink.failed => (
         Icon(Icons.cloud_off, color: colors.error, size: 20),
@@ -271,69 +160,11 @@ class _LinkStatus extends StatelessWidget {
   }
 }
 
-/// Thanh chỉnh tốc độ đọc câu trả lời.
-class _SpeechRate extends StatelessWidget {
-  const _SpeechRate(this.chat);
-
-  final ConversationController chat;
-
-  @override
-  Widget build(BuildContext context) {
-    final rate = '${chat.speechRate.toStringAsFixed(1)}×';
-    return Row(
-      children: [
-        const Icon(Icons.speed, size: 20),
-        const SizedBox(width: 8),
-        const Text('Tốc độ đọc'),
-        Expanded(
-          child: Slider(
-            value: chat.speechRate,
-            min: 0.5,
-            max: 2,
-            divisions: 15,
-            label: rate,
-            semanticFormatterCallback: (_) => 'Tốc độ đọc $rate',
-            onChanged: chat.setSpeechRate,
-            onChangeEnd: (_) => chat.saveSpeechRate(),
-          ),
-        ),
-        SizedBox(width: 40, child: Text(rate, textAlign: TextAlign.end)),
-      ],
-    );
-  }
-}
-
-/// Chọn gửi văn bản ASR hay gửi thẳng giọng nói cho Gemini.
-class _SendMode extends StatelessWidget {
-  const _SendMode(this.chat);
-
-  final ConversationController chat;
-
-  @override
-  Widget build(BuildContext context) {
-    return SegmentedButton<bool>(
-      segments: const [
-        ButtonSegment(
-          value: false,
-          icon: Icon(Icons.short_text),
-          label: Text('Gửi văn bản'),
-        ),
-        ButtonSegment(
-          value: true,
-          icon: Icon(Icons.mic),
-          label: Text('Gửi giọng nói'),
-        ),
-      ],
-      selected: {chat.sendAudio},
-      onSelectionChanged: (s) => chat.setSendAudio(s.first),
-    );
-  }
-}
-
 class _Controls extends StatelessWidget {
-  const _Controls(this.chat);
+  const _Controls(this.chat, {required this.developer});
 
   final ConversationController chat;
+  final bool developer;
 
   static String _status(ConversationController chat) {
     final what = switch (chat.phase) {
@@ -344,7 +175,7 @@ class _Controls extends StatelessWidget {
     };
     if (chat.micYielded)
       return 'Đã nhường micro cho ứng dụng khác. Sẽ tự tiếp tục khi micro rảnh.';
-    return chat.paused ? 'Tạm dừng. Gọi "Duy" để tiếp tục. ($what)' : what;
+    return chat.paused ? 'Tạm dừng. Gọi "Duy" để tiếp tục. $what' : what;
   }
 
   @override
@@ -354,7 +185,7 @@ class _Controls extends StatelessWidget {
       final blocker = !chat.enrolled
           ? 'Hãy đăng ký giọng ở tab Tách giọng trước.'
           : !chat.hasKey
-          ? 'Hãy nhập Gemini API key trước.'
+          ? 'Hãy nhập Gemini API key trong Cài đặt trước.'
           : chat.busyElsewhere
           ? 'Tab Tách giọng đang dùng micro.'
           : !chat.connected
@@ -363,30 +194,15 @@ class _Controls extends StatelessWidget {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              const Text('Chờ im lặng'),
-              Expanded(
-                child: Slider(
-                  value: chat.silenceMs.toDouble(),
-                  min: 400,
-                  max: 1500,
-                  divisions: 11,
-                  label: '${chat.silenceMs} ms',
-                  onChanged: (v) => chat.setSilence(v.round()),
-                ),
+          // Chỉ hiện những thứ sẽ được dùng (chỉnh trong Cài đặt).
+          if (developer)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Text(
+                'Đang dùng: ${chat.activeFeatures.join(' · ')}',
+                style: Theme.of(context).textTheme.bodySmall,
               ),
-              Text('${(chat.silenceMs / 1000).toStringAsFixed(1)} s'),
-            ],
-          ),
-          // Chỉ hiện những thứ sẽ được dùng (chỉnh bộ lọc và lọc tiếng lọt ở tab Tách giọng).
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Text(
-              'Đang dùng: ${chat.activeFeatures.join(' · ')}',
-              style: Theme.of(context).textTheme.bodySmall,
             ),
-          ),
           FilledButton.icon(
             onPressed: blocker == null ? chat.start : null,
             icon: const Icon(Icons.forum),
@@ -396,20 +212,20 @@ class _Controls extends StatelessWidget {
             const SizedBox(height: 8),
             Text(blocker, textAlign: TextAlign.center),
           ],
-          TextButton(
-            onPressed: chat.connected && !chat.busyElsewhere
-                ? () => chat.start(selfTest: true)
-                : null,
-            child: const Text(
-              'Tự kiểm tra bằng giọng máy đọc (không cần micro)',
+          if (developer) ...[
+            TextButton(
+              onPressed: chat.connected && !chat.busyElsewhere
+                  ? () => chat.start(selfTest: true)
+                  : null,
+              child: const Text('Tự kiểm tra bằng giọng máy đọc'),
             ),
-          ),
-          TextButton(
-            onPressed: chat.connected && !chat.busyElsewhere
-                ? () => chat.start(selfTest: true, script: 'learning')
-                : null,
-            child: const Text('Tự kiểm tra Kho học tập (lệnh giọng nói)'),
-          ),
+            TextButton(
+              onPressed: chat.connected && !chat.busyElsewhere
+                  ? () => chat.start(selfTest: true, script: 'learning')
+                  : null,
+              child: const Text('Tự kiểm tra Kho học tập'),
+            ),
+          ],
         ],
       );
     }

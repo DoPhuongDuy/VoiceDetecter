@@ -3,13 +3,26 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../separation/voice_engine.dart';
+import '../settings/app_settings.dart';
+import '../settings/settings_page.dart';
 import 'test_data.dart';
 
 /// Các tệp âm thanh đã lưu trên máy: nghe, gửi cho người khác, hoặc mở bằng ứng dụng khác.
 class FilesPage extends StatefulWidget {
-  const FilesPage({super.key, required this.engine});
+  const FilesPage({
+    super.key,
+    required this.settings,
+    required this.engine,
+    required this.onOpenSettings,
+    this.active = true,
+  });
 
+  final AppSettings settings;
   final VoiceEngine engine;
+  final VoidCallback onOpenSettings;
+
+  /// Tab đang mở; mỗi lần mở thì đọc lại danh sách tệp.
+  final bool active;
 
   @override
   State<FilesPage> createState() => _FilesPageState();
@@ -22,15 +35,26 @@ class _FilesPageState extends State<FilesPage> {
   @override
   void initState() {
     super.initState();
-    unawaited(_load());
+    if (widget.active) unawaited(_load());
+  }
+
+  @override
+  void didUpdateWidget(FilesPage old) {
+    super.didUpdateWidget(old);
+    if (widget.active && !old.active) unawaited(_load());
+    if (!widget.active && old.active) _stopPlaying();
   }
 
   @override
   void dispose() {
-    // Rời trang thì dừng tệp đang phát.
+    _stopPlaying();
+    super.dispose();
+  }
+
+  /// Rời tab thì dừng tệp đang phát.
+  void _stopPlaying() {
     final playing = widget.engine.playingFile;
     if (playing != null) unawaited(widget.engine.toggleFile(playing));
-    super.dispose();
   }
 
   Future<void> _load() async {
@@ -50,11 +74,13 @@ class _FilesPageState extends State<FilesPage> {
             icon: const Icon(Icons.refresh),
             onPressed: _load,
           ),
+          SettingsButton(onPressed: widget.onOpenSettings),
         ],
       ),
       body: ListenableBuilder(
-        listenable: engine,
+        listenable: Listenable.merge([engine, widget.settings]),
         builder: (context, _) {
+          final developer = widget.settings.developer;
           final all = _files;
           if (all == null)
             return const Center(child: CircularProgressIndicator());
@@ -92,26 +118,30 @@ class _FilesPageState extends State<FilesPage> {
                   onSelectionChanged: (s) => setState(() => _filter = s.single),
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 4,
+              if (developer)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 4,
+                  ),
+                  child: Text(
+                    '${shown.length} tệp. Bấm ▶ để nghe, biểu tượng chia sẻ để gửi qua Zalo, '
+                    'Gmail, Drive…, hoặc ⋮ để mở bằng ứng dụng khác. Cắm cáp USB thì chép được cả thư mục '
+                    '${engine.testDataDir ?? 'test_data'}.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
                 ),
-                child: Text(
-                  '${shown.length} tệp. Bấm ▶ để nghe, biểu tượng chia sẻ để gửi qua Zalo, '
-                  'Gmail, Drive…, hoặc ⋮ để mở bằng ứng dụng khác. Cắm cáp USB thì chép được cả thư mục '
-                  '${engine.testDataDir ?? 'test_data'}.',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ),
               const Divider(height: 1),
               Expanded(
                 child: shown.isEmpty
                     ? const Center(child: Text('Chưa có tệp nào.'))
                     : ListView.builder(
                         itemCount: shown.length,
-                        itemBuilder: (context, i) =>
-                            _FileTile(engine: engine, file: shown[i]),
+                        itemBuilder: (context, i) => _FileTile(
+                          engine: engine,
+                          file: shown[i],
+                          developer: developer,
+                        ),
                       ),
               ),
             ],
@@ -123,8 +153,14 @@ class _FilesPageState extends State<FilesPage> {
 }
 
 class _FileTile extends StatelessWidget {
-  const _FileTile({required this.engine, required this.file});
+  const _FileTile({
+    required this.engine,
+    required this.file,
+    required this.developer,
+  });
 
+  /// Hiện bộ lọc đã dùng và đường dẫn tệp.
+  final bool developer;
   final VoiceEngine engine;
   final AudioFile file;
 
@@ -143,9 +179,11 @@ class _FileTile extends StatelessWidget {
       ),
       title: Text(file.title),
       subtitle: Text(
-        '${file.group}${file.isSession ? '' : (file.highPass ? ' (có lọc thông cao 80 Hz)' : ' (không lọc)')} · $date · ${file.seconds.toStringAsFixed(1)} s · ${file.size}\n${file.folder}/${file.name}',
+        !developer
+            ? '${file.group} · $date · ${file.seconds.toStringAsFixed(1)} s'
+            : '${file.group}${file.isSession ? '' : (file.highPass ? ', có lọc thông cao 80 Hz' : ', không lọc')} · $date · ${file.seconds.toStringAsFixed(1)} s · ${file.size}\n${file.folder}/${file.name}',
       ),
-      isThreeLine: true,
+      isThreeLine: developer,
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -168,7 +206,7 @@ class _FileTile extends StatelessWidget {
               if (file.isSession)
                 const PopupMenuItem(
                   value: 'session',
-                  child: Text('Gửi cả phiên (bản gốc, đã tách, thông số)'),
+                  child: Text('Gửi cả phiên'),
                 ),
             ],
           ),

@@ -10,7 +10,7 @@ data class EnrollConfig(
     val highPass: Boolean = false,
     val rnnoise: Boolean = false,
     val vad: Boolean = false,
-    val rmsGate: Boolean = true, // mặc định giống cách đăng ký trước đây
+    val rmsGate: Boolean = true, // giống cách đăng ký trước đây; mẫu cũ không ghi cấu hình được hiểu theo giá trị này
 ) {
     val anyOn get() = highPass || rnnoise || vad || rmsGate
 
@@ -25,9 +25,8 @@ data class EnrollConfig(
     fun toMap(): Map<String, Any?> = mapOf("highPass" to highPass, "rnnoise" to rnnoise, "vad" to vad, "rmsGate" to rmsGate)
 
     companion object {
-        /** Khóa thiếu thì dùng mặc định. */
-        fun fromMap(m: Map<*, *>?): EnrollConfig {
-            val d = EnrollConfig()
+        /** Khóa thiếu thì lấy theo [d]. */
+        fun fromMap(m: Map<*, *>?, d: EnrollConfig = EnrollConfig()): EnrollConfig {
             return EnrollConfig(
                 highPass = m?.get("highPass") as? Boolean ?: d.highPass,
                 rnnoise = m?.get("rnnoise") as? Boolean ?: d.rnnoise,
@@ -48,7 +47,6 @@ enum class Level { GOOD, WARN, BAD, UNKNOWN }
 /** Mọi ngưỡng của phần đăng ký nằm ở đây. Đây là ngưỡng THỬ, chưa hiệu chỉnh trên nhiều người. */
 object EnrollLimits {
     const val COUNTDOWN_SECONDS = 3
-    const val RECORD_SECONDS = 12
 
     /** Dưới mức đầu thì chặn lưu, dưới mức sau thì cảnh báo. */
     const val SPEECH_MIN_SECONDS = 3.0
