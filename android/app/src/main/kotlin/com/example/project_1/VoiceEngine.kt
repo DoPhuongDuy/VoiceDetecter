@@ -2,12 +2,15 @@ package com.example.project_1
 
 import com.example.project_1.audio.*
 import com.example.project_1.conversation.*
+import com.example.project_1.enrollment.*
 import com.example.project_1.models.*
 import com.example.project_1.separation.*
 import com.example.project_1.monitoring.SystemStats
 import com.example.project_1.storage.*
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.util.Log
 import java.io.File
@@ -27,7 +30,7 @@ import kotlin.math.sqrt
  * [emit] có thể được gọi từ luồng bất kỳ.
  */
 class VoiceEngine(private val context: Context, private val emit: (Map<String, Any?>) -> Unit) {
-    private enum class State { IDLE, ENROLLING, RECORDING, DEMO, CONVERSING, PROCESSING }
+    private enum class State { IDLE, COUNTDOWN, ENROLLING, RECORDING, DEMO, CONVERSING, PROCESSING }
 
     // ONNX Runtime tạo luồng con từ luồng này, nên chúng cũng được ưu tiên như luồng âm thanh.
     private val worker = Executors.newSingleThreadExecutor { task ->
@@ -119,62 +122,205 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
     /** Nạp sẵn model để lần thu đầu tiên không phải chờ. */
     fun prepare(model: String) = submit { store.session("separator_$model.onnx") }
 
-    /** Bắt đầu đăng ký một mẫu giọng mới cho [name]; các mẫu cũ được giữ nguyên. */
-    fun startEnroll(name: String?) {
+    // ---- Đăng ký mẫu giọng (package enrollment) ----
+
+    private val main = Handler(Looper.getMainLooper())
+    private val enrollPrefs = context.getSharedPreferences("enroll", Context.MODE_PRIVATE)
+    private val enrollStats = SystemStats(context)
+    private val countdown = Countdown { ms, run -> main.postDelayed(run, ms) }
+    private val enrollCache = File(context.cacheDir, "enroll").apply { deleteRecursively() } // bản nháp của lần chạy trước
+    private val enrollDenoise = { x: FloatArray -> RnNoise().use { it.push(x) + it.finish() } }
+    private val enrollVad = { x: FloatArray -> SileroVad(store).push(x) }
+    private val enrollProcessor = EnrollProcessor(enrollDenoise, enrollVad)
+    private val enrollEvaluator = EnrollEvaluator(enrollVad, encoder::embed)
+    private val enrollDebugger = EnrollDebugger(enrollVad) { transcribe(recognizer(), it) }
+    private val enroller = Enroller(enrollCache, enrollProcessor, enrollEvaluator, enrollDebugger, encoder::embed, profiles::list)
+
+    /** Nguồn âm thanh thay cho micro, chỉ bản debug đặt được (để thử luồng thu mà không thu âm thật). */
+    @Volatile var fakeMic: FloatArray? = null
+
+    /** Cấu hình xử lý của phần đăng ký, lưu riêng với bộ lọc của các tab khác. */
+    fun enrollConfig() = EnrollConfig.fromMap(enrollPrefs.all)
+
+    private fun saveEnrollConfig(c: EnrollConfig) = enrollPrefs.edit()
+        .putBoolean("highPass", c.highPass).putBoolean("rnnoise", c.rnnoise)
+        .putBoolean("vad", c.vad).putBoolean("rmsGate", c.rmsGate).apply()
+
+    /** Đếm ngược đủ 3 giây rồi mới mở micro. Gọi trên luồng giao diện. */
+    fun startEnroll(name: String?, config: EnrollConfig) {
         check(state == State.IDLE) { "Đang bận" }
         player.stop()
+        filePlayer.stop()
         enrollName = name?.trim()?.takeIf { it.isNotEmpty() } ?: "Tôi"
+        saveEnrollConfig(config)
+        Log.i(TAG, "Đăng ký: bắt đầu đếm ngược")
+        setState(State.COUNTDOWN)
+        countdown.start(
+            EnrollLimits.COUNTDOWN_SECONDS,
+            onTick = { emit(mapOf("type" to "enrollCountdown", "left" to it)) },
+            onDone = {
+                try {
+                    recordEnroll()
+                } catch (e: Exception) {
+                    fail(e.message ?: "Không mở được micro")
+                }
+            },
+        )
+    }
+
+    private fun recordEnroll() {
+        if (state != State.COUNTDOWN) return
         val samples = Samples()
         enrollment = samples
-        startRecorder(samples::add)
+        var left = EnrollLimits.RECORD_SECONDS * SAMPLE_RATE
+        val take = { block: FloatArray ->
+            if (left > 0) {
+                samples.add(if (block.size > left) block.copyOf(left) else block)
+                left -= block.size
+                // Đủ 12 giây âm thanh thì tự xong; không gọi thẳng vì phải chờ luồng thu dừng.
+                if (left <= 0) main.post { if (enrollment === samples) finishEnroll() }
+            }
+        }
+        Log.i(TAG, "Đăng ký: hết đếm ngược, mở micro")
+        val fake = fakeMic
+        if (fake == null) startRecorder(take) else thread(name = "fake-mic") {
+            for (at in 0 until fake.size step DEMO_BLOCK) {
+                Thread.sleep(DEMO_BLOCK * 1000L / SAMPLE_RATE)
+                if (enrollment !== samples) break
+                take(fake.copyOfRange(at, minOf(at + DEMO_BLOCK, fake.size)))
+            }
+        }
         setState(State.ENROLLING)
+    }
+
+    /** Hủy lúc đếm ngược hoặc lúc đang thu: không giữ gì của lần này; bản nháp trước (nếu có) vẫn còn. */
+    fun cancelEnroll() {
+        countdown.cancel()
+        if (state != State.COUNTDOWN && state != State.ENROLLING) return
+        Log.i(TAG, "Đăng ký: hủy lúc $state")
+        stopRecorder()
+        enrollment = Samples()
+        setState(State.IDLE)
     }
 
     fun finishEnroll() {
         if (state != State.ENROLLING) return
         stopRecorder()
-        setState(State.PROCESSING)
         val samples = enrollment
         enrollment = Samples()
         val name = enrollName
+        val config = enrollConfig()
+        enrollWork { enroller.record(name, samples.join(), config) }
+    }
+
+    /** Mở WAV gốc của một mẫu đã lưu để chấm lại hoặc thử cấu hình khác; mẫu đó không bị sửa. */
+    fun openEnrollment(id: String) {
+        check(state == State.IDLE) { "Đang bận" }
+        val profile = checkNotNull(profiles.get(id)) { "Không có mẫu $id" }
+        val wav = checkNotNull(profiles.audioFile(id)) { "Mẫu này không có bản ghi gốc" }
+        val config = profiles.enrollConfig(id)?.let { EnrollConfig.fromMap(jsonToMap(it)) } ?: EnrollConfig(highPass = profile.highPass) // cách tạo mẫu trước khi có phần này
+        val debug = EnrollDebugState.fromMap(profiles.debugInfo(id)?.let { jsonToMap(it) })
+        enrollWork { enroller.open(profile, wav, config, debug) }
+    }
+
+    fun reprocessEnroll(config: EnrollConfig) {
+        check(state == State.IDLE) { "Đang bận" }
+        saveEnrollConfig(config)
+        enrollWork { enroller.reprocess(config) }
+    }
+
+    /** Chỉ chạy khi người dùng bấm nút Debug. */
+    fun debugEnroll() {
+        check(state == State.IDLE) { "Đang bận" }
+        val firstLoad = recognizer == null
+        enrollWork(mapOf("debug" to true, "sttLoaded" to firstLoad)) { enroller.debug() }
+    }
+
+    fun setEnrollAnswer(text: String) {
+        check(state == State.IDLE) { "Đang bận" }
+        submit { emitDraft(enroller.setAnswer(text), null) }
+    }
+
+    private fun enrollWork(info: Map<String, Any?> = emptyMap(), action: () -> EnrollDraft) {
+        filePlayer.stop()
+        setState(State.PROCESSING)
         submit {
-            val raw = samples.join()
-            val filters = filterSettings()
-            // Lọc thông cao cả lúc đăng ký (nếu bật) để embedding khớp với âm thanh lúc tách.
-            val enrolled = speakers.enroll(filters.preprocess(raw))
-            val (embedding, seconds) = enrolled
-            Log.i(TAG, "Đăng ký $name: %.1f s có tiếng, hai nửa giống nhau %s".format(seconds, enrolled.consistency?.let { "%.2f".format(it) } ?: "(quá ngắn để so)"))
-            if (enrolled.mixed) {
-                emit(
-                    mapOf(
-                        "type" to "separationWarning",
-                        "message" to "Nửa đầu và nửa sau bản đăng ký của $name không giống nhau (%.2f). Có thể có người khác nói chen. Nên đăng ký lại, chỉ một người nói."
-                            .format(enrolled.consistency),
-                    ),
-                )
-            }
-            val others = profiles.list()
-            val profile = profiles.add(name, raw, seconds, embedding, "mic", filters.toMap())
-            profiles.selectedId = profile.id
-            Log.i(TAG, "Đăng ký xong và chọn ${profile.id} (${profile.name}/${profile.label}) ${profile.fingerprint}")
-            // Giống mẫu của người khác quá mức: model khó phân biệt, hoặc lúc đăng ký lẫn giọng người kia.
-            others.filter { !it.name.equals(profile.name, ignoreCase = true) }
-                .map { it to AudioMath.cosine(it.embedding, embedding) }
-                .maxByOrNull { it.second }
-                ?.takeIf { it.second >= SpeakerCheck.TOO_SIMILAR }
-                ?.let { (other, similarity) ->
-                    emit(
-                        mapOf(
-                            "type" to "separationWarning",
-                            "message" to "Mẫu của ${profile.name} giống mẫu của ${other.name} tới " +
-                                "%.2f. Có thể lúc đăng ký lẫn giọng ${other.name}, hoặc hai giọng quá giống nên khó tách."
-                                    .format(similarity),
-                        ),
-                    )
-                }
-            emitProfiles()
+            enrollStats.sample()
+            val started = System.nanoTime()
+            val draft = action()
+            val ms = (System.nanoTime() - started) / 1e6
+            val load = enrollStats.sample()
+            val metrics = info + mapOf("totalMs" to ms, "cpuPercent" to load["appCpuPercent"], "ramMb" to load["appRamMb"])
+            Log.i(
+                TAG,
+                "Đăng ký [${draft.result.config.label}]: $metrics, bước ${draft.result.stepMs}, lời %.1f s, chặn: ${draft.result.blockReason}, STT đã nạp: ${recognizer != null}"
+                    .format(draft.result.quality.speechSeconds),
+            )
+            emitDraft(draft, metrics)
             setState(State.IDLE)
         }
+    }
+
+    private fun emitDraft(draft: EnrollDraft, metrics: Map<String, Any?>?) =
+        emit(mapOf("type" to "enrollDraft", "draft" to draft.toMap() + mapOf("metrics" to metrics)))
+
+    /** Nghe bản gốc hoặc bản sau xử lý của bản nháp. */
+    fun playEnroll(processed: Boolean): String {
+        check(state == State.IDLE) { "Đang bận" }
+        val d = checkNotNull(enroller.draft) { "Chưa có bản thu nào" }
+        val file = if (processed) d.result.file else d.rawFile
+        player.stop()
+        filePlayer.play(file)
+        return file.absolutePath
+    }
+
+    /** Người dùng xác nhận: lưu thành mẫu mới và chọn mẫu đó. */
+    fun saveEnroll() {
+        check(state == State.IDLE) { "Đang bận" }
+        filePlayer.stop()
+        setState(State.PROCESSING)
+        submit {
+            val d = checkNotNull(enroller.draft) { "Chưa có bản thu nào" }
+            val r = d.result
+            check(r.canSave) { r.blockReason ?: "Bản thu chưa đủ điều kiện để lưu" }
+            val extra = mapOf(
+                "highPass" to r.config.highPass, "rnnoise" to r.config.rnnoise,
+                "enrollConfig" to r.config.toMap(), "basedOn" to d.basedOn,
+                "quality" to mapOf("raw" to d.rawQuality.toMap(), "processed" to r.quality.toMap()),
+            )
+            val debug = d.debug.takeIf { it.raw != null }?.toMap()
+            val profile = profiles.addEnrollment(d.name, d.rawFile, r.file, r.quality.speechSeconds, r.embedding!!, extra, debug)
+            profiles.selectedId = profile.id
+            enroller.discard()
+            emitProfiles()
+            emit(mapOf("type" to "enrollSaved", "id" to profile.id))
+            setState(State.IDLE)
+        }
+    }
+
+    /** Bài đo cục bộ của phần đăng ký (bản debug, mở bằng ADB). Chỉ đọc dữ liệu đã lưu. */
+    fun runEnrollBench(mode: String) {
+        check(state == State.IDLE) { "Đang bận" }
+        setState(State.PROCESSING)
+        submit {
+            EnrollBench(
+                File(context.externalCacheDir, "enroll_bench"), store, enrollProcessor, enrollEvaluator, enrollDebugger,
+                encoder::embed, enrollDenoise, profiles, sessions, SystemStats(context),
+            ).run(mode, context.getSharedPreferences("enroll_bench", Context.MODE_PRIVATE))
+            setState(State.IDLE)
+        }
+    }
+
+    /** Đặt âm thanh dựng sẵn thay cho micro khi thử luồng đăng ký (bản debug, mở bằng ADB). */
+    fun useFakeMic(asset: String) {
+        fakeMic = if (asset.isEmpty()) null else readWav(context.assets.open("demo/$asset.wav"))
+    }
+
+    /** Rời màn hình đăng ký: hủy đếm ngược / thu, bỏ bản nháp chưa lưu. */
+    fun closeEnroll() {
+        cancelEnroll()
+        filePlayer.stop()
+        worker.execute { enroller.discard() }
     }
 
     /** Xóa mẫu đang chọn (giữ cho tương thích với nút cũ). */
@@ -208,6 +354,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             "profiles" to all.map { p ->
                 p.toMap() + mapOf(
                     "audioPath" to profiles.audioFile(p.id)?.absolutePath,
+                    "enrollLabel" to profiles.enrollConfig(p.id)?.let { EnrollConfig.fromMap(jsonToMap(it)).label },
                     "similarityToSelected" to selected?.takeIf { it.id != p.id }
                         ?.let { AudioMath.cosine(it.embedding, p.embedding) },
                 )
@@ -644,7 +791,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
 
     private val audioPrefs = context.getSharedPreferences("audio", Context.MODE_PRIVATE)
 
-    /** Thông cao 80 Hz trước REAL-TSE (cả lúc đăng ký), RNNoise sau REAL-TSE. Mặc định tắt cả hai. */
+    /** Thông cao 80 Hz trước REAL-TSE, RNNoise sau REAL-TSE. Mặc định tắt cả hai. */
     fun filterSettings() = FilterSettings(
         highPass = audioPrefs.getBoolean("highPass", false),
         rnnoise = audioPrefs.getBoolean("rnnoise", false),
@@ -1405,10 +1552,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         when (state) {
             State.RECORDING -> finishTake()
             State.DEMO -> demoCancelled = true
-            State.ENROLLING -> {
-                stopRecorder()
-                setState(State.IDLE)
-            }
+            State.COUNTDOWN, State.ENROLLING -> cancelEnroll()
             else -> Unit
         }
     }

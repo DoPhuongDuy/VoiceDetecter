@@ -5,7 +5,15 @@ import 'package:flutter/services.dart';
 
 import '../storage/test_data.dart';
 
-enum EngineState { idle, enrolling, recording, demo, conversing, processing }
+enum EngineState {
+  idle,
+  countdown,
+  enrolling,
+  recording,
+  demo,
+  conversing,
+  processing,
+}
 
 /// Một luồng sự kiện dùng chung cho mọi màn hình, vì phía Android chỉ giữ một người nghe.
 final Stream<Object?> voiceEvents = const EventChannel('voice_extractor/events')
@@ -168,7 +176,7 @@ class VoiceEngine extends ChangeNotifier {
   /// Tệp đang được phát (bản đăng ký hoặc tệp trong trang Tệp âm thanh).
   String? playingFile;
 
-  /// Lọc thông cao 80 Hz trước REAL-TSE (cả lúc đăng ký giọng).
+  /// Lọc thông cao 80 Hz trước REAL-TSE. Phần đăng ký giọng có cấu hình riêng.
   bool highPass = false;
 
   /// RNNoise sau REAL-TSE để dọn tiếng ồn còn sót.
@@ -280,10 +288,9 @@ class VoiceEngine extends ChangeNotifier {
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       elapsed++;
       notifyListeners();
-      if (elapsed >= limit) {
-        unawaited(
-          state == EngineState.enrolling ? finishEnroll() : finishTake(),
-        );
+      // Đăng ký tự dừng ở phía Kotlin khi đủ số mẫu âm thanh.
+      if (elapsed >= limit && state == EngineState.recording) {
+        unawaited(finishTake());
       }
     });
   }
@@ -311,12 +318,6 @@ class VoiceEngine extends ChangeNotifier {
   void _markStopped() {
     playing = false;
     position = 0;
-  }
-
-  /// Đăng ký một mẫu mới cho [name]; mẫu cũ (của người này hay người khác) vẫn giữ.
-  Future<void> startEnroll(String name) {
-    warning = null;
-    return _withMicrophone(() => _call('startEnroll', {'name': name}));
   }
 
   Future<void> selectProfile(String id) => _call('selectProfile', {'id': id});
@@ -365,7 +366,7 @@ class VoiceEngine extends ChangeNotifier {
 
   Future<void> openFile(String path) => _call('openFile', {'path': path});
 
-  /// Bật/tắt bộ lọc; áp dụng từ lần tách, đăng ký hoặc trò chuyện kế tiếp.
+  /// Bật/tắt bộ lọc; áp dụng từ lần tách hoặc trò chuyện kế tiếp.
   Future<void> setFilters({bool? highPass, bool? rnnoise}) async {
     this.highPass = highPass ?? this.highPass;
     this.rnnoise = rnnoise ?? this.rnnoise;
@@ -420,8 +421,6 @@ class VoiceEngine extends ChangeNotifier {
     demoVoice = value;
     notifyListeners();
   }
-
-  Future<void> finishEnroll() => _call('finishEnroll');
 
   Future<void> forgetVoice() => _call('forgetVoice');
 

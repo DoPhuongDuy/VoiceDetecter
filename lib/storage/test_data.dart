@@ -16,6 +16,7 @@ class VoiceProfile {
       source = m['source'] as String? ?? 'mic',
       similarityToSelected = _num(m['similarityToSelected']),
       audioPath = m['audioPath'] as String?,
+      enrollLabel = m['enrollLabel'] as String?,
       highPass = m['highPass'] as bool? ?? false;
 
   final String id;
@@ -35,6 +36,9 @@ class VoiceProfile {
 
   /// Lúc đăng ký có lọc thông cao 80 Hz không (mẫu tạo trước khi có bộ lọc là không).
   final bool highPass;
+
+  /// Các bước xử lý lúc đăng ký; null với mẫu tạo trước khi có phần này.
+  final String? enrollLabel;
 
   String get title => '$name · $label';
 }

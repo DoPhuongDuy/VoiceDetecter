@@ -2,7 +2,9 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../enrollment/enroll_page.dart';
 import '../storage/files_page.dart';
+import '../storage/score_view.dart';
 import '../storage/test_data.dart';
 import '../storage/transcript_compare.dart';
 import 'voice_engine.dart';
@@ -123,73 +125,24 @@ class _Heading extends StatelessWidget {
   }
 }
 
-/// Hộp thoại hỏi tên người đăng ký. Tự giữ ô nhập để không bị hủy khi hộp thoại còn đang đóng.
-class _EnrollDialog extends StatefulWidget {
-  const _EnrollDialog({required this.initial});
-
-  final String initial;
-
-  @override
-  State<_EnrollDialog> createState() => _EnrollDialogState();
-}
-
-class _EnrollDialogState extends State<_EnrollDialog> {
-  late final _controller = TextEditingController(text: widget.initial);
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Đăng ký mẫu giọng mới'),
-      content: TextField(
-        controller: _controller,
-        autofocus: true,
-        decoration: const InputDecoration(
-          labelText: 'Giọng của ai?',
-          helperText: 'Người này tự nói vào micro, người khác giữ im lặng.',
-          helperMaxLines: 2,
-        ),
-        onSubmitted: (v) => Navigator.pop(context, v),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Hủy'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.pop(context, _controller.text),
-          child: const Text('Bắt đầu nói'),
-        ),
-      ],
-    );
-  }
-}
-
 /// Các mẫu giọng đã đăng ký: chọn người cần tách, thêm mẫu mới, xóa mẫu.
 class _ProfilesSection extends StatelessWidget {
   const _ProfilesSection(this.engine);
 
   final VoiceEngine engine;
 
-  Future<void> _enroll(BuildContext context) async {
-    final name = await showDialog<String>(
-      context: context,
-      builder: (_) =>
-          _EnrollDialog(initial: engine.selectedProfile?.name ?? 'Tôi'),
+  void _enroll(BuildContext context, {VoiceProfile? from}) {
+    engine.warning = null;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => EnrollPage(engine: engine, from: from),
+      ),
     );
-    if (name != null && name.trim().isNotEmpty)
-      await engine.startEnroll(name.trim());
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final enrolling = engine.state == EngineState.enrolling;
     final selected = engine.selectedProfile;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -201,41 +154,32 @@ class _ProfilesSection extends StatelessWidget {
               : 'Đang tách giọng của ${selected.name} (${selected.label}). '
                     'Chọn mẫu khác để tách người khác. Mẫu chỉ lưu trên điện thoại này.',
         ),
-        if (enrolling) ...[
-          _LevelMeter(
-            level: engine.level,
-            label:
-                'Đang nghe, còn ${math.max(0, VoiceEngine.enrollSeconds - engine.elapsed)} giây',
+        RadioGroup<String>(
+          groupValue: engine.selectedProfileId,
+          onChanged: (id) {
+            if (id != null && !engine.busy) engine.selectProfile(id);
+          },
+          child: Column(
+            children: [
+              for (final p in engine.profiles) _profileTile(context, p, theme),
+            ],
           ),
-          const SizedBox(height: 12),
-          OutlinedButton(
-            onPressed: engine.finishEnroll,
-            child: const Text('Xong sớm'),
-          ),
-        ] else ...[
-          RadioGroup<String>(
-            groupValue: engine.selectedProfileId,
-            onChanged: (id) {
-              if (id != null && !engine.busy) engine.selectProfile(id);
-            },
-            child: Column(
-              children: [
-                for (final p in engine.profiles) _profileTile(p, theme),
-              ],
-            ),
-          ),
-          const SizedBox(height: 8),
-          FilledButton.tonalIcon(
-            onPressed: engine.busy ? null : () => _enroll(context),
-            icon: const Icon(Icons.mic),
-            label: const Text('Đăng ký mẫu mới'),
-          ),
-        ],
+        ),
+        const SizedBox(height: 8),
+        FilledButton.tonalIcon(
+          onPressed: engine.busy ? null : () => _enroll(context),
+          icon: const Icon(Icons.mic),
+          label: const Text('Đăng ký mẫu mới'),
+        ),
       ],
     );
   }
 
-  Widget _profileTile(VoiceProfile p, ThemeData theme) => RadioListTile<String>(
+  Widget _profileTile(
+    BuildContext context,
+    VoiceProfile p,
+    ThemeData theme,
+  ) => RadioListTile<String>(
     contentPadding: EdgeInsets.zero,
     value: p.id,
     enabled: !engine.busy,
@@ -244,7 +188,7 @@ class _ProfilesSection extends StatelessWidget {
       [
         _date(p.createdAt),
         if (p.seconds > 0) '${p.seconds.toStringAsFixed(0)} giây có tiếng',
-        p.highPass ? 'có lọc thông cao 80 Hz' : 'không lọc',
+        p.enrollLabel ?? (p.highPass ? 'có lọc thông cao 80 Hz' : 'không lọc'),
         if (p.similarityToSelected case final s?)
           'giống mẫu đang chọn ${s.toStringAsFixed(2)}',
       ].join(' · '),
@@ -268,10 +212,21 @@ class _ProfilesSection extends StatelessWidget {
             ),
             onPressed: engine.busy ? null : () => engine.toggleFile(path),
           ),
-        IconButton(
-          tooltip: 'Xóa mẫu ${p.title}',
-          icon: const Icon(Icons.delete_outline),
-          onPressed: engine.busy ? null : () => engine.deleteProfile(p.id),
+        PopupMenuButton<String>(
+          tooltip: 'Thao tác với mẫu ${p.title}',
+          enabled: !engine.busy,
+          onSelected: (action) => switch (action) {
+            'reprocess' => _enroll(context, from: p),
+            _ => engine.deleteProfile(p.id),
+          },
+          itemBuilder: (_) => [
+            if (p.audioPath != null)
+              const PopupMenuItem(
+                value: 'reprocess',
+                child: Text('Xem chất lượng, xử lý lại'),
+              ),
+            const PopupMenuItem(value: 'delete', child: Text('Xóa mẫu')),
+          ],
         ),
       ],
     ),
@@ -439,8 +394,7 @@ class _TakeSection extends StatelessWidget {
           controlAffinity: ListTileControlAffinity.leading,
           title: const Text('Lọc thông cao 80 Hz'),
           subtitle: const Text(
-            'Giảm tiếng gió, tiếng ù trước khi tách. Áp dụng cả lúc đăng ký giọng: '
-            'bật/tắt xong nên đăng ký lại mẫu.',
+            'Giảm tiếng gió, tiếng ù trước khi tách. Đăng ký mẫu giọng có cấu hình riêng.',
           ),
           value: engine.highPass,
           onChanged: engine.busy ? null : (v) => engine.setFilters(highPass: v),
@@ -706,31 +660,6 @@ class _Metric extends StatelessWidget {
           Text(value, style: theme.textTheme.titleMedium),
         ],
       ),
-    );
-  }
-}
-
-class _LevelMeter extends StatelessWidget {
-  const _LevelMeter({required this.level, required this.label});
-
-  final double level;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    // Đổi RMS sang dB để tiếng nhỏ vẫn làm thanh nhúc nhích.
-    final db = 20 * math.log(math.max(level, 1e-4)) / math.ln10;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label),
-        const SizedBox(height: 8),
-        LinearProgressIndicator(
-          value: ((db + 65) / 55).clamp(0.0, 1.0),
-          minHeight: 10,
-          borderRadius: BorderRadius.circular(5),
-        ),
-      ],
     );
   }
 }
@@ -1112,86 +1041,11 @@ class _AnswerBlock extends StatelessWidget {
                 ),
               ),
             if (keptScore != null)
-              _ScoreView('Chữ gửi STT (sau lọc tiếng lọt)', keptScore),
+              ScoreView('Chữ gửi STT (sau lọc tiếng lọt)', keptScore),
             if (allScore != null)
-              _ScoreView('Chữ STT của mọi câu (kể cả câu bị bỏ)', allScore),
+              ScoreView('Chữ STT của mọi câu (kể cả câu bị bỏ)', allScore),
           ],
         ],
-      ),
-    );
-  }
-}
-
-class _ScoreView extends StatelessWidget {
-  const _ScoreView(this.title, this.score);
-
-  final String title;
-  final TranscriptScore score;
-
-  static String _pct(double v) => '${(v * 100).toStringAsFixed(1)}%';
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final missing = [
-      for (final t in score.tokens)
-        if (t.kind == DiffKind.deleted) t.reference!,
-    ];
-    return Card(
-      margin: const EdgeInsets.only(top: 8),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(title, style: theme.textTheme.labelLarge),
-            const SizedBox(height: 4),
-            Text(
-              'WER ${_pct(score.wer)} · CER ${_pct(score.cer)} · '
-              '${score.substitutions} từ sai, ${score.deletions} từ thiếu, ${score.insertions} từ thừa '
-              '(đáp án ${score.referenceWords} từ)',
-              style: theme.textTheme.bodySmall,
-            ),
-            const SizedBox(height: 6),
-            // Chữ STT: từ đúng để bình thường, từ sai gạch dưới màu lỗi, từ thừa gạch ngang.
-            Text.rich(
-              TextSpan(
-                children: [
-                  for (final t in score.tokens)
-                    if (t.kind != DiffKind.deleted)
-                      TextSpan(
-                        text: '${t.hypothesis} ',
-                        style: switch (t.kind) {
-                          DiffKind.substituted => TextStyle(
-                            color: colors.error,
-                            decoration: TextDecoration.underline,
-                            fontWeight: FontWeight.bold,
-                          ),
-                          DiffKind.inserted => TextStyle(
-                            color: colors.error,
-                            decoration: TextDecoration.lineThrough,
-                          ),
-                          _ => null,
-                        },
-                      ),
-                ],
-              ),
-              style: theme.textTheme.bodyLarge,
-            ),
-            if (score.tokens.any((t) => t.kind == DiffKind.substituted))
-              Text(
-                'Sai: ${[for (final t in score.tokens)
-                  if (t.kind == DiffKind.substituted) '"${t.hypothesis}" → đúng là "${t.reference}"'].join(', ')}',
-                style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
-              ),
-            if (missing.isNotEmpty)
-              Text(
-                'Thiếu: ${missing.join(', ')}',
-                style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
-              ),
-          ],
-        ),
       ),
     );
   }

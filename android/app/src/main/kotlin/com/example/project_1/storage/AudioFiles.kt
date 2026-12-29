@@ -21,14 +21,17 @@ class AudioFiles(private val context: Context, private val root: File) {
     fun list(): List<Map<String, Any?>> {
         val out = ArrayList<Map<String, Any?>>()
         File(root, "profiles").listFiles()?.forEach { folder ->
-            val wav = File(folder, "enroll.wav").takeIf { it.isFile } ?: return@forEach
             val meta = readJson(File(folder, "profile.json"))
-            out += entry(
-                wav, kind = "enroll", group = "Bản ghi đăng ký giọng",
-                title = "${meta?.optString("name") ?: "?"} · ${meta?.optString("label") ?: folder.name}",
-                folder = folder.name,
-                extra = mapOf("highPass" to (meta?.optBoolean("highPass", false) ?: false)),
-            )
+            // Mẫu cũ chỉ có enroll.wav (bản gốc); mẫu mới có thêm phần đã đưa vào ECAPA.
+            for ((name, suffix) in listOf("enroll.wav" to "", "enroll_processed.wav" to " · sau xử lý")) {
+                val wav = File(folder, name).takeIf { it.isFile } ?: continue
+                out += entry(
+                    wav, kind = "enroll", group = "Bản ghi đăng ký giọng",
+                    title = "${meta?.optString("name") ?: "?"} · ${meta?.optString("label") ?: folder.name}$suffix",
+                    folder = folder.name,
+                    extra = mapOf("highPass" to (meta?.optBoolean("highPass", false) ?: false)),
+                )
+            }
         }
         File(root, "sessions").listFiles()?.forEach { folder ->
             val meta = readJson(File(folder, "meta.json"))
