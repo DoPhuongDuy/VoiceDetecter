@@ -8,7 +8,8 @@ import '../separation/voice_engine.dart';
 /// Một lần đo RAM/CPU của app so với cả máy.
 class StatsSnapshot {
   StatsSnapshot.fromMap(Map<Object?, Object?> m)
-    : appRamMb = (m['appRamMb']! as num).toDouble(),
+    : adbCpuAvailable = m['adbCpuAvailable'] == true,
+      appRamMb = (m['appRamMb']! as num).toDouble(),
       systemRamTotalMb = (m['systemRamTotalMb']! as num).toDouble(),
       systemRamUsedMb = (m['systemRamUsedMb']! as num).toDouble(),
       appCpuPercent = (m['appCpuPercent'] as num?)?.toDouble(),
@@ -24,7 +25,9 @@ class StatsSnapshot {
   /// CPU app dùng, tính trên toàn bộ năng lực máy (100% = mọi lõi chạy hết).
   final double? appCpuPercent;
 
-  /// CPU cả máy; null vì Android không cho app đọc số này.
+  final bool adbCpuAvailable;
+
+  /// CPU cả máy, null khi không có mẫu mới.
   final double? deviceCpuPercent;
   final int cores;
   final int? threads;
@@ -74,6 +77,13 @@ class _ResourceBarState extends State<ResourceBar> {
     final cpu = s.appCpuPercent == null
         ? '…'
         : '${s.appCpuPercent!.toStringAsFixed(0)}%';
+    final device = s.deviceCpuPercent;
+    final source = s.adbCpuAvailable ? ' (ADB)' : '';
+    final deviceText = device != null
+        ? 'CPU cả máy$source ${device.toStringAsFixed(1)}%.'
+        : s.adbCpuAvailable
+        ? 'CPU cả máy: chạy tool/device_cpu.ps1 trên PC khi kết nối ADB.'
+        : 'CPU cả máy: chưa có số liệu.';
     final summary =
         'RAM ${s.appRamMb.toStringAsFixed(0)} MB (${s.appRamPercent.toStringAsFixed(1)}%) · CPU $cpu';
     return Material(
@@ -111,7 +121,7 @@ class _ResourceBarState extends State<ResourceBar> {
                 Text(
                   'CPU: app $cpu tổng năng lực ${s.cores} lõi'
                   '${s.appCpuPercent == null ? '' : ' (≈ ${(s.appCpuPercent! * s.cores / 100).toStringAsFixed(1)} lõi chạy hết)'}. '
-                  '${s.deviceCpuPercent == null ? 'CPU cả máy: Android không cho app đọc.' : 'CPU cả máy ${s.deviceCpuPercent!.toStringAsFixed(0)}%.'}',
+                  '$deviceText',
                   style: style,
                 ),
                 Text(

@@ -3,6 +3,7 @@ package com.example.project_1.models
 import com.example.project_1.separation.Fbank
 import com.example.project_1.separation.Fft
 import com.example.project_1.separation.SAMPLE_RATE
+import com.example.project_1.separation.SampleFifo
 
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
@@ -22,23 +23,24 @@ private fun directFloats(n: Int): FloatBuffer =
 /** Nạp các model ONNX trong assets khi cần. Chỉ gọi từ một luồng xử lý. */
 class ModelStore(private val context: Context) {
     val env: OrtEnvironment = OrtEnvironment.getEnvironment()
-    private val sessions = HashMap<String, OrtSession>()
+    private val sessions = SessionCache<OrtSession>(
+        Runtime.getRuntime().availableProcessors(),
+        create = { name, threads ->
+            OrtSession.SessionOptions().use { options ->
+                options.setIntraOpNumThreads(threads)
+                env.createSession(extract(name).path, options)
+            }
+        },
+        close = { it.close() },
+    )
 
-    fun session(name: String, threads: Int = 4): OrtSession = sessions[name] ?: run {
-        // Hai bản separator chiếm nhiều RAM, nên bỏ bản cũ trước khi nạp bản mới.
-        if (name.startsWith(SEPARATOR)) {
-            sessions.keys.filter { it.startsWith(SEPARATOR) }.forEach { sessions.remove(it)?.close() }
-        }
-        OrtSession.SessionOptions().use { options ->
-            options.setIntraOpNumThreads(min(threads, Runtime.getRuntime().availableProcessors()))
-            env.createSession(extract(name).path, options).also { sessions[name] = it }
-        }
-    }
+    /** Session của model [name]; [threads] chỉ dùng khi model cần số luồng cố định (VAD). */
+    fun session(name: String, threads: Int? = null): OrtSession = sessions.get(name, threads)
 
-    fun close() {
-        sessions.values.forEach { it.close() }
-        sessions.clear()
-    }
+    /** Gọi ở đầu mỗi việc trên luồng xử lý: số luồng mới có hiệu lực từ đây, không đóng model đang chạy. */
+    fun useThreads(plan: ThreadPlan) = sessions.useThreads(plan)
+
+    fun close() = sessions.closeAll()
 
     /** ONNX Runtime đọc từ đường dẫn file, nên chép model ra bộ nhớ trong ở lần đầu. */
     private fun extract(name: String): File {
@@ -57,9 +59,6 @@ class ModelStore(private val context: Context) {
         return target
     }
 
-    private companion object {
-        const val SEPARATOR = "separator_"
-    }
 }
 
 /** WeSpeaker ECAPA-TDNN: biến vài giây giọng nói thành vector 192 chiều. */
@@ -72,7 +71,7 @@ class SpeakerEncoder(private val store: ModelStore) {
         input.rewind()
         val shape = longArrayOf(1, fbank.size.toLong(), Fbank.MELS.toLong())
         OnnxTensor.createTensor(store.env, input, shape).use { tensor ->
-            store.session("speaker_encoder.onnx").run(mapOf("fbank" to tensor)).use { result ->
+            store.session(ThreadPlan.ENCODER).run(mapOf("fbank" to tensor)).use { result ->
                 return FloatArray(DIM).also { (result[0] as OnnxTensor).floatBuffer.get(it) }
             }
         }
@@ -99,7 +98,11 @@ class StreamingSeparator(
     private val im = FloatArray(WIN)
 
     // Khung đầu tiên có tâm tại mẫu 0, giống STFT center=True của PyTorch.
-    private var pending = FloatArray(WIN / 2)
+    private val pending = SampleFifo(WIN * 2 + CHUNK * HOP).apply { append(FloatArray(WIN / 2)) }
+
+    // Dùng lại giữa các lần chạy model thay vì cấp phát mỗi 128 ms (bộ đệm direct tốn kém nhất).
+    private val spec = directFloats(CHUNK * 2 * BINS)
+    private val mask = FloatArray(CHUNK * 2 * BINS)
     private val overlap = FloatArray(WIN)
     private val overlapNorm = FloatArray(WIN)
     private var toSkip = WIN / 2
@@ -119,17 +122,21 @@ class StreamingSeparator(
     fun finish(): FloatArray = advance(FloatArray(WIN + HOP), flush = true)
 
     private fun advance(samples: FloatArray, flush: Boolean): FloatArray {
-        pending += samples
+        pending.append(samples)
         val out = ArrayList<FloatArray>()
         while (true) {
             val available = if (pending.size < WIN) 0 else 1 + (pending.size - WIN) / HOP
             val frames = if (flush) min(available, CHUNK) else if (available >= CHUNK) CHUNK else 0
             if (frames == 0) break
             out += process(frames)
-            pending = pending.copyOfRange(frames * HOP, pending.size)
+            pending.drop(frames * HOP)
         }
         var total = out.sumOf { it.size }
         if (flush) total = min(total.toLong(), received - emitted).toInt()
+        if (out.size == 1 && out[0].size == total) {
+            emitted += total
+            return out[0]
+        }
         val joined = FloatArray(total)
         var at = 0
         for (part in out) {
@@ -143,7 +150,7 @@ class StreamingSeparator(
 
     private fun process(frames: Int): FloatArray {
         val size = frames * 2 * BINS
-        val spec = directFloats(size)
+        spec.clear()
         for (t in 0 until frames) {
             for (i in 0 until WIN) re[i] = pending[t * HOP + i] * window[i]
             im.fill(0f)
@@ -151,9 +158,8 @@ class StreamingSeparator(
             spec.put(re, 0, BINS)
             spec.put(im, 0, BINS)
         }
-        spec.rewind()
+        spec.flip() // vị trí 0, giới hạn đúng [size] phần tử cho tensor
 
-        val mask = FloatArray(size)
         val stateShape = longArrayOf(LAYERS, BANDS, HIDDEN)
         val inputs = linkedMapOf(
             "spec" to OnnxTensor.createTensor(
@@ -168,7 +174,7 @@ class StreamingSeparator(
         try {
             session.run(inputs).use { result ->
                 fun output(name: String) = (result[name].get() as OnnxTensor).floatBuffer
-                output("mask").get(mask)
+                output("mask").get(mask, 0, size)
                 h.put(output("h_out")).rewind()
                 c.put(output("c_out")).rewind()
             }

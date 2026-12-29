@@ -11,6 +11,11 @@ android {
         // Bản x86 của sherpa-onnx cũng có libonnxruntime.so; dùng bản của onnxruntime-android.
         jniLibs.pickFirsts += "**/libonnxruntime.so"
     }
+    // BuildConfig.RELEASE_LITE (đặt theo từng biến thể ở androidComponents bên dưới).
+    buildFeatures {
+        buildConfig = true
+    }
+
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -22,6 +27,7 @@ android {
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.example.project_1"
+        manifestPlaceholders["appLabel"] = "Tách giọng"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -44,6 +50,8 @@ android {
 
     buildTypes {
         release {
+            applicationIdSuffix = ".talkai"
+            manifestPlaceholders["appLabel"] = "Talk AI"
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -52,6 +60,35 @@ android {
             )
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
+        }
+    }
+}
+
+/*
+ * Bản RELEASE gọn, áp dụng mỗi lần build release (không cần cờ dòng lệnh):
+ * - chỉ thư viện native arm64-v8a, RNNoise cũng chỉ biên dịch cho arm64-v8a;
+ * - bỏ models/separator_fp32.onnx và toàn bộ các file WAV trong demo khỏi gói, app chỉ dùng INT8;
+ * - BuildConfig.RELEASE_LITE = true để app ẩn/chặn FP32 và các chức năng cần âm thanh mẫu.
+ * Debug và profile giữ nguyên mọi ABI, model, demo và chức năng. File trong src/main/assets không bị đụng.
+ */
+val releaseAbi = "arm64-v8a"
+val otherAbis = listOf("armeabi-v7a", "armeabi", "x86", "x86_64", "riscv64", "mips", "mips64")
+// Mẫu bỏ qua mặc định của aapt; phải ghi lại vì thêm mẫu riêng sẽ thay danh sách mặc định.
+val defaultIgnoredAssets = listOf("!.svn", "!.git", "!.ds_store", "!*.scc", ".*", "<dir>_*", "!CVS", "!thumbs.db", "!picasa.ini", "!*~")
+
+androidComponents {
+    onVariants { variant ->
+        val lite = variant.buildType == "release"
+        variant.buildConfigFields?.put(
+            "RELEASE_LITE",
+            com.android.build.api.variant.BuildConfigField("boolean", lite.toString(), "Release gọn: chỉ ARM64, chỉ INT8, không có demo"),
+        )
+        if (lite) {
+            // Chỉ chọn bản ONNX cho ARM64. Quy tắc pickFirst chung có thể giữ cả ABI bị loại.
+            variant.packaging.jniLibs.pickFirsts.set(setOf("lib/$releaseAbi/libonnxruntime.so"))
+            variant.packaging.jniLibs.excludes.addAll(otherAbis.map { "lib/$it/**" })
+            variant.externalNativeBuild?.abiFilters?.set(listOf(releaseAbi))
+            variant.androidResources.ignoreAssetsPatterns.addAll(defaultIgnoredAssets + listOf("separator_fp32.onnx", "<dir>demo"))
         }
     }
 }

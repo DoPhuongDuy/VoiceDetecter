@@ -1,5 +1,4 @@
-# Keep Flutter classes
--keep class io.flutter.** { *; }
+# Use Flutter's bundled rules so R8 can remove unused Play Store deferred components.
 
 # Keep ONNX Runtime
 -keep class com.microsoft.onnxruntime.** { *; }

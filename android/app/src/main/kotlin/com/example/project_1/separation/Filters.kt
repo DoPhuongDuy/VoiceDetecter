@@ -125,8 +125,11 @@ class RnNoise : AutoCloseable {
         return tail.copyOf(keep)
     }
 
+    private var scratch = FloatArray(0)
+
     private fun run(x: FloatArray): FloatArray {
-        val out = FloatArray(x.size + FRAME) // đủ chỗ cho cả một khung xả ra
+        if (scratch.size < x.size + FRAME) scratch = FloatArray(x.size + FRAME) // đủ chỗ cho cả một khung xả ra
+        val out = scratch
         var count = 0
         for (s in x) {
             for (k in 0 until 3) {

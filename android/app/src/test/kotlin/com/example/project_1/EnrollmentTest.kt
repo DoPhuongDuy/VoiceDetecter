@@ -445,3 +445,49 @@ class EnrollerTest {
         assertTrue(d.rawFile.isFile && d.result.file.isFile)
     }
 }
+
+/** Đăng ký với bộ nhớ VAD/ECAPA như VoiceEngine: xử lý lại cùng cấu hình không chạy lại model, kết quả y hệt. */
+class EnrollMemoTest {
+    private val dir = Files.createTempDirectory("enroll_memo").toFile()
+    private val memo = AnalysisMemo()
+    private var vadCalls = 0
+    private var embedCalls = 0
+    private val countedVad = { x: FloatArray -> memo.vad(x) { vadCalls++; vad(it) } }
+    private val countedEmbed = { x: FloatArray -> memo.embed(x) { embedCalls++; unit((it.size / FRAME) % 192) } }
+    private val enroller = Enroller(
+        File(dir, "cache"),
+        EnrollProcessor(denoise = { it }, vad = countedVad),
+        EnrollEvaluator(countedVad, countedEmbed),
+        EnrollDebugger(countedVad) { "chữ" },
+        embed = countedEmbed,
+        saved = { emptyList() },
+    )
+    private val good = silence(1.0) + tone(7.0) + silence(1.0)
+
+    @After
+    fun clean() {
+        dir.deleteRecursively()
+    }
+
+    @Test
+    fun xuLyLaiCungCauHinhKhongChayLaiVadVaEcapa() {
+        val config = EnrollConfig(vad = true, rmsGate = true)
+        val first = enroller.record("A", good, config)
+        val vadAfterFirst = vadCalls
+        val embedAfterFirst = embedCalls
+        val again = enroller.reprocess(config)
+        assertEquals(vadAfterFirst, vadCalls)
+        assertEquals(embedAfterFirst, embedCalls)
+        assertArrayEquals(first.result.embedding, again.result.embedding, 0f)
+        assertEquals(first.result.quality.consistency, again.result.quality.consistency)
+        assertEquals(first.result.quality.speechSeconds, again.result.quality.speechSeconds, 0.0)
+    }
+
+    @Test
+    fun cauHinhKhacDauVaoKhacThiVanTinh() {
+        enroller.record("A", good, EnrollConfig(rmsGate = true))
+        val before = vadCalls
+        enroller.reprocess(EnrollConfig(highPass = true, rmsGate = true))
+        assertTrue("thông cao làm đổi đầu vào nên VAD phải chạy lại", vadCalls > before)
+    }
+}

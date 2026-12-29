@@ -7,6 +7,12 @@ import com.example.project_1.enrollment.EnrollConfig
  * Chỉ áp dụng cho máy chưa từng lưu cài đặt đó; máy đã dùng app thì giữ cài đặt đã lưu.
  */
 object AppDefaults {
+    /** Bản release gọn: chỉ ARM64, chỉ model INT8, không có âm thanh mẫu (đặt trong android/app/build.gradle.kts). */
+    val RELEASE_LITE = BuildConfig.RELEASE_LITE
+
+    /** Model tách giọng duy nhất có trong bản release gọn. */
+    const val RELEASE_SEPARATOR_MODEL = "int8"
+
     // ---- Chung ----
     /** Chế độ nhà phát triển: hiện số đo, chú thích kỹ thuật, Debug và phiên test đã lưu. */
     const val DEVELOPER = false
@@ -19,6 +25,10 @@ object AppDefaults {
     const val HIGH_PASS = true
     const val RNNOISE = true
     const val LEAK_GATE = true
+
+    /** Số luồng ONNX của REAL-TSE (tách giọng) và ECAPA (so giọng). VAD luôn 1, STT 2. */
+    const val SEPARATOR_THREADS = 2
+    const val ENCODER_THREADS = 2
 
     // ---- Đăng ký mẫu giọng ----
     /** Bốn bước xử lý trước khi tạo mẫu: thông cao 80 Hz, RNNoise, Silero VAD, RMS Gate. */
@@ -47,5 +57,7 @@ object AppDefaults {
         "silenceMs" to SILENCE_MS,
         "recordMinSeconds" to ENROLL_RECORD_MIN_SECONDS,
         "recordMaxSeconds" to ENROLL_RECORD_MAX_SECONDS,
+        "separatorThreads" to SEPARATOR_THREADS,
+        "encoderThreads" to ENCODER_THREADS,
     )
 }

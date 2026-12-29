@@ -21,8 +21,9 @@ class SystemStats(context: Context) {
 
     private var lastTicks = -1L
     private var lastWall = 0L
-    private var lastDeviceBusy = -1L
-    private var lastDeviceTotal = -1L
+    private val adbFile = if (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
+        File(context.cacheDir, "device-cpu") else null
+    private val device = DeviceCpu { File("/proc/stat").bufferedReader().use { it.readLine() } }
 
     @Synchronized
     fun sample(): Map<String, Any?> {
@@ -44,14 +45,17 @@ class SystemStats(context: Context) {
         lastTicks = ticks
         lastWall = wall
 
+        val direct = device.sample()
+        val bridge = if (device.unavailable && adbFile != null) AdbCpu.read(adbFile, SystemClock.elapsedRealtime()) else null
         return mapOf(
             "type" to "stats",
+            "adbCpuAvailable" to (adbFile != null && device.unavailable),
             "appRamMb" to rssMb,
             "systemRamTotalMb" to totalMb,
             "systemRamUsedMb" to usedMb,
             "appRamPercent" to 100.0 * rssMb / totalMb,
             "appCpuPercent" to appCpu,
-            "deviceCpuPercent" to deviceCpu(),
+            "deviceCpuPercent" to (direct ?: bridge),
             "cores" to cores,
             "threads" to status["Threads"],
         )
@@ -77,26 +81,39 @@ class SystemStats(context: Context) {
         -1
     }
 
-    /**
-     * CPU của cả máy từ /proc/stat. Từ Android 8, app thường không được đọc file này,
-     * khi đó trả về null và giao diện ghi rõ là không đo được.
-     */
-    private fun deviceCpu(): Double? = try {
-        val parts = File("/proc/stat").readLines().first().split(Regex("\\s+")).drop(1).map { it.toLong() }
-        val idle = parts[3] + parts.getOrElse(4) { 0 }
-        val total = parts.sum()
-        val busy = total - idle
-        val result = if (lastDeviceTotal >= 0 && total > lastDeviceTotal) {
-            100.0 * (busy - lastDeviceBusy) / (total - lastDeviceTotal)
-        } else null
-        lastDeviceBusy = busy
-        lastDeviceTotal = total
-        result
-    } catch (_: Exception) {
-        null
-    }
-
     private companion object {
         const val MB = 1024.0 * 1024.0
+    }
+}
+
+/**
+ * CPU của cả máy từ dòng "cpu" đầu tiên của /proc/stat. Từ Android 8 app thường bị từ chối đọc file này:
+ * lần đầu bị từ chối thì ghi nhớ và không đọc lại nữa (trả null, giao diện ghi là không đo được).
+ */
+class DeviceCpu(private val readFirstLine: () -> String?) {
+    private var lastBusy = -1L
+    private var lastTotal = -1L
+
+    /** Đã bị từ chối hoặc đọc lỗi; không thử lại trong đời đối tượng này. */
+    var unavailable = false
+        private set
+
+    @Synchronized
+    fun sample(): Double? {
+        if (unavailable) return null
+        return try {
+            val line = readFirstLine() ?: error("trống")
+            val parts = line.trim().split(Regex("\\s+")).drop(1).take(8).map { it.toLong() }
+            val idle = parts[3] + parts.getOrElse(4) { 0 }
+            val total = parts.sum()
+            val busy = total - idle
+            val result = if (lastTotal >= 0 && total > lastTotal) (100.0 * (busy - lastBusy) / (total - lastTotal)).coerceIn(0.0, 100.0) else null
+            lastBusy = busy
+            lastTotal = total
+            result
+        } catch (_: Exception) {
+            unavailable = true
+            null
+        }
     }
 }

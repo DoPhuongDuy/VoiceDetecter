@@ -45,6 +45,20 @@ class AlignedTap(private val capacity: Int) {
         return out
     }
 
+    /** Như [take] rồi tính RMS (dBFS), nhưng không cấp phát mảng; thiếu mẫu thì coi phần thiếu là 0. */
+    fun takeRmsDb(n: Int): Double {
+        val available = minOf(n, size)
+        var s = 0.0
+        for (i in 0 until available) {
+            val v = buffer[(head + i) % capacity]
+            s += v.toDouble() * v
+        }
+        head = (head + available) % capacity
+        size -= available
+        if (available < n) underflows++
+        return FrameStats.fromSumSquares(s, n)
+    }
+
     fun reset() {
         head = 0
         size = 0
@@ -59,11 +73,16 @@ class FrameStats(val prob: Float, val postDb: Double, val preDb: Double) {
     val ratioDb get() = postDb - preDb
 
     companion object {
-        fun rmsDb(x: FloatArray): Double {
+        fun rmsDb(x: FloatArray): Double = rmsDb(x, 0, x.size)
+
+        /** RMS của x[from, to) mà không chép ra mảng mới. */
+        fun rmsDb(x: FloatArray, from: Int, to: Int): Double {
             var s = 0.0
-            for (v in x) s += v.toDouble() * v
-            return 20 * log10(sqrt(s / max(1, x.size)) + 1e-9)
+            for (i in from until to) s += x[i].toDouble() * x[i]
+            return fromSumSquares(s, to - from)
         }
+
+        fun fromSumSquares(sum: Double, n: Int) = 20 * log10(sqrt(sum / max(1, n)) + 1e-9)
     }
 }
 
