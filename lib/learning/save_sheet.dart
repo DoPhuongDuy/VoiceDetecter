@@ -28,6 +28,20 @@ class _SaveSheet extends StatefulWidget {
 
 class _SaveSheetState extends State<_SaveSheet> {
   late final List<String> _sentences = splitSentences(widget.text);
+
+  /// Từ của từng câu, tách bằng ICU (tiếng viết liền cũng tách được); chưa xong thì tạm tách theo dấu cách.
+  final Map<int, List<String>> _words = {};
+
+  @override
+  void initState() {
+    super.initState();
+    for (var i = 0; i < _sentences.length; i++) {
+      widget.learning.segment(_sentences[i]).then((words) {
+        if (mounted) setState(() => _words[i] = words);
+      });
+    }
+  }
+
   late final Set<int> _picked = {for (var i = 0; i < _sentences.length; i++) i};
   final Set<String> _savingWords = {};
   bool _saving = false;
@@ -75,7 +89,7 @@ class _SaveSheetState extends State<_SaveSheet> {
               Text('Lưu vào Kho học tập', style: theme.textTheme.titleLarge),
               const SizedBox(height: 4),
               Text(
-                'Tích câu muốn lưu. Chạm vào một từ để lưu từ đó (app tự tra nghĩa theo câu).',
+                'Tích câu muốn lưu. Chạm vào một từ để lưu từ đó, hoặc bôi đen một đoạn rồi chọn "Lưu vào Từ cần học" (dùng cho tiếng Nhật, Trung...). App tự tra nghĩa theo câu.',
                 style: theme.textTheme.bodySmall,
               ),
               const SizedBox(height: 8),
@@ -96,13 +110,38 @@ class _SaveSheetState extends State<_SaveSheet> {
                               onChanged: (v) => setState(
                                 () => v! ? _picked.add(i) : _picked.remove(i),
                               ),
-                              title: Text(_sentences[i]),
+                              // Bôi đen một đoạn để lưu: dùng được cho mọi thứ tiếng, kể cả tiếng viết liền (Nhật, Trung, Thái).
+                              title: SelectableText(
+                                _sentences[i],
+                                contextMenuBuilder: (context, state) {
+                                  final selected = state
+                                      .textEditingValue
+                                      .selection
+                                      .textInside(state.textEditingValue.text)
+                                      .trim();
+                                  return AdaptiveTextSelectionToolbar.buttonItems(
+                                    anchors: state.contextMenuAnchors,
+                                    buttonItems: [
+                                      if (selected.isNotEmpty)
+                                        ContextMenuButtonItem(
+                                          label: 'Lưu vào Từ cần học',
+                                          onPressed: () {
+                                            state.hideToolbar();
+                                            _saveWord(selected, _sentences[i]);
+                                          },
+                                        ),
+                                      ...state.contextMenuButtonItems,
+                                    ],
+                                  );
+                                },
+                              ),
                             ),
                             Wrap(
                               spacing: 6,
                               runSpacing: 4,
                               children: [
-                                for (final w in wordsOf(_sentences[i]))
+                                for (final w
+                                    in _words[i] ?? wordsOf(_sentences[i]))
                                   ActionChip(
                                     label: Text(w),
                                     tooltip: 'Lưu từ "$w"',

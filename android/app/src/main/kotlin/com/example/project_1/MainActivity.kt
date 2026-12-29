@@ -25,6 +25,7 @@ class MainActivity : FlutterActivity() {
         // Engine sống theo tiến trình (không theo Activity) để trò chuyện tiếp được khi chạy nền.
         val voice = VoiceHost.engine(this)
         engine = voice
+        runBenchIfAsked(intent)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         EventChannel(messenger, "voice_extractor/events").setStreamHandler(
             object : EventChannel.StreamHandler {
@@ -83,6 +84,8 @@ class MainActivity : FlutterActivity() {
             "listSessions" -> return result.success(voice.listSessions())
             "loadSession" -> voice.loadSession(call.argument<String>("id")!!)
             "replaySession" -> voice.replaySession(call.argument<String>("id")!!, model())
+            "setAnswer" -> voice.setAnswer(call.argument<String>("id")!!, call.argument<String>("text") ?: "")
+            "renameSession" -> voice.renameSession(call.argument<String>("id")!!, call.argument<String>("name") ?: "")
             "deleteSession" -> voice.deleteSession(call.argument<String>("id")!!)
             "filters" -> return result.success(voice.filterSettings().toMap())
             "setFilters" -> voice.setFilters(call.argument<Boolean>("highPass") ?: false, call.argument<Boolean>("rnnoise") ?: false)
@@ -99,6 +102,10 @@ class MainActivity : FlutterActivity() {
             "learningUpdateSentence" -> voice.learningUpdateSentence(id(call), call.argument<String>("text")!!, call.argument<String>("translation") ?: "")
             "learningDeleteSentence" -> voice.learningDeleteSentence(id(call))
             "learningSetSettings" -> voice.learningSetSettings(call.argument<Int>("wordsPerReply") ?: 2, call.argument<Int>("usesToLearn") ?: 3)
+            "leakGate" -> return result.success(voice.leakGateEnabled())
+            "setLeakGate" -> voice.setLeakGate(call.argument<Boolean>("on") ?: true)
+            "playClip" -> return result.success(voice.playClip(call.argument<Int>("from") ?: 0, call.argument<Int>("to") ?: 0))
+            "segmentWords" -> return result.success(com.example.project_1.learning.WordSegmenter.split(call.argument<String>("text") ?: ""))
             "speakText" -> voice.speakText(call.argument<String>("text")!!, call.argument<String>("language") ?: "en")
             "audioFiles" -> return result.success(voice.audioFileList())
             "playFile" -> voice.playFile(call.argument<String>("path")!!)
@@ -117,6 +124,20 @@ class MainActivity : FlutterActivity() {
             else -> return result.notImplemented()
         }
         result.success(null)
+    }
+
+    /** Bài đo lọc tiếng lọt, chỉ cho bản debug: adb shell am start -n <app>/.MainActivity --ez leakBench true|false */
+    private fun runBenchIfAsked(intent: android.content.Intent?) {
+        val debuggable = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (!debuggable || intent?.hasExtra("leakBench") != true) return
+        val on = intent.getBooleanExtra("leakBench", true)
+        intent.removeExtra("leakBench")
+        main.postDelayed({ runCatching { engine?.runLeakBench(on) }.onFailure { android.util.Log.w("LeakBench", "Không chạy được: ${it.message}") } }, 3000)
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        runBenchIfAsked(intent)
     }
 
     /** id từ Flutter có thể là Int hoặc Long tùy độ lớn. */

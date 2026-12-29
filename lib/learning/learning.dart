@@ -33,6 +33,7 @@ class LearningWord {
       learned = m['status'] == 'learned',
       uses = (m['uses'] as num? ?? 0).toInt(),
       target = (m['target'] as num? ?? 3).toInt(),
+      language = m['language'] as String? ?? '',
       createdAt = DateTime.fromMillisecondsSinceEpoch(
         (m['createdAt'] as num? ?? 0).toInt(),
       ),
@@ -51,6 +52,9 @@ class LearningWord {
   final DateTime createdAt;
   final List<LearningMeaning> meanings;
 
+  /// Mã ngôn ngữ BCP-47 (en, ja, fr...); rỗng nếu chưa biết.
+  final String language;
+
   String get progress => '$uses/$target';
 }
 
@@ -61,6 +65,7 @@ class LearningSentence {
       text = m['text']! as String,
       translation = m['translation'] as String? ?? '',
       context = m['context'] as String? ?? '',
+      language = m['language'] as String? ?? '',
       createdAt = DateTime.fromMillisecondsSinceEpoch(
         (m['createdAt'] as num? ?? 0).toInt(),
       );
@@ -71,12 +76,15 @@ class LearningSentence {
 
   /// Câu trả lời đầy đủ của AI chứa câu này.
   final String context;
+
+  /// Mã ngôn ngữ BCP-47 của câu.
+  final String language;
   final DateTime createdAt;
 }
 
 /// Tách câu trả lời thành từng câu (giống phía Kotlin).
 List<String> splitSentences(String text) => text
-    .split(RegExp(r'(?<=[.!?…])\s+'))
+    .split(RegExp(r'(?<=[.!?…])\s+|(?<=[。！？])\s*'))
     .map((s) => s.trim())
     .where((s) => s.isNotEmpty)
     .toList();
@@ -210,6 +218,18 @@ class LearningController extends ChangeNotifier {
     'wordsPerReply': wordsPerReply,
     'usesToLearn': usesToLearn,
   });
+
+  /// Tách câu thành từng từ bằng bộ tách từ ICU của Android (tách được cả tiếng Nhật, Trung, Thái).
+  Future<List<String>> segment(String text) async {
+    try {
+      return await _channel.invokeListMethod<String>('segmentWords', {
+            'text': text,
+          }) ??
+          wordsOf(text);
+    } on PlatformException {
+      return wordsOf(text);
+    }
+  }
 
   /// Phát âm bằng giọng đọc của máy.
   Future<String?> speak(String text, {String language = 'en'}) =>

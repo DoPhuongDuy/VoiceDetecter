@@ -70,7 +70,9 @@ class SavedSession {
       sdrAfter = _num(m['sdrAfter']),
       mismatch = m['mismatch'] as bool? ?? false,
       highPass = m['highPass'] as bool? ?? false,
-      rnnoise = m['rnnoise'] as bool? ?? false;
+      rnnoise = m['rnnoise'] as bool? ?? false,
+      name = m['name'] as String?,
+      answer = m['answer'] as String?;
 
   final String id;
   final DateTime createdAt;
@@ -91,6 +93,14 @@ class SavedSession {
   /// Bộ lọc đã dùng trong phiên.
   final bool highPass;
   final bool rnnoise;
+
+  /// Tên người dùng tự đặt; null thì hiện theo ngày giờ và người.
+  final String? name;
+
+  /// Đáp án để so với chữ STT; null khi chưa có.
+  final String? answer;
+
+  bool get hasAnswer => answer != null;
 
   String get filtersLabel =>
       [if (highPass) 'thông cao', if (rnnoise) 'RNNoise'].join(' + ');
@@ -140,4 +150,41 @@ class AudioFile {
   String get size => bytes >= 1 << 20
       ? '${(bytes / (1 << 20)).toStringAsFixed(1)} MB'
       : '${(bytes / 1024).toStringAsFixed(0)} KB';
+}
+
+/// Một câu VAD chốt trong bản đã tách, kèm quyết định lọc tiếng lọt và chữ STT (để tự kiểm tra).
+class UtteranceCheck {
+  UtteranceCheck.fromMap(Map<Object?, Object?> m)
+    : from = (m['from']! as num).toInt(),
+      to = (m['to']! as num).toInt(),
+      startMs = (m['startMs']! as num).toInt(),
+      endMs = (m['endMs']! as num).toInt(),
+      kept = m['kept'] as bool? ?? true,
+      reason = m['reason'] as String? ?? '',
+      ratioDb = _num(m['ratioDb']),
+      voicedMs = (m['voicedMs'] as num?)?.toInt(),
+      peakPostDb = _num(m['peakPostDb']),
+      similarity = _num(m['similarity']),
+      ecapaMs = (m['ecapaMs'] as num?)?.toInt(),
+      text = m['text'] as String? ?? '';
+
+  /// Vị trí mẫu trong bản đã tách (để nghe riêng câu này).
+  final int from;
+  final int to;
+  final int startMs;
+  final int endMs;
+
+  /// Có được gửi STT/chatbot trong Trò chuyện không (false = bị coi là tiếng người khác lọt vào).
+  final bool kept;
+  final String reason;
+
+  /// Trung vị tỉ lệ năng lượng sau/trước tách giọng (dB); null khi tắt lọc.
+  final double? ratioDb;
+  final int? voicedMs;
+  final double? peakPostDb;
+
+  /// Độ giống mẫu giọng (ECAPA), chỉ có khi nghi ngờ và câu đủ dài.
+  final double? similarity;
+  final int? ecapaMs;
+  final String text;
 }

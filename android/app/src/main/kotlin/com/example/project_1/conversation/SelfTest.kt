@@ -186,10 +186,10 @@ class SelfTest(private val context: Context, private val script: List<String> = 
         /** Kịch bản thử Kho học tập: lệnh giọng nói thêm từ / câu theo nghĩa tiếng Việt, và một lệnh mơ hồ. */
         val LEARNING_SCRIPT = listOf(
             "Hãy chào mình bằng một câu tiếng Anh thật ngắn có nghĩa là chào đằng ấy.",
-            "Câu đó có nghĩa là gì?",
             "Thêm từ có nghĩa đằng ấy vào danh sách từ cần học giúp tui.",
             "Thêm cả câu có nghĩa chào đằng ấy vào câu cần học giúp tui nhé.",
-            "Thêm từ có nghĩa quả táo trong câu đó vào danh sách cần học.",
+            "Hãy nói xin chào bằng tiếng Nhật.",
+            "Hôm nay trời đẹp quá.",
             "Cho tui xem danh sách từ đang học.",
         )
 

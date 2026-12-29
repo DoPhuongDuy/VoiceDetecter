@@ -151,3 +151,30 @@ class LearningBookTest {
         assertTrue(LearningBook.contains("That's great", "that"))
     }
 }
+
+class LearningBookLanguageTest {
+    @Test
+    fun tiengVietLienDemTheoChuoiCon() {
+        val b = LearningBook(clock = { 0L })
+        b.addWord("こんにちは", "xin chào", "こんにちは、元気ですか。", "Xin chào, bạn khỏe không?", "ja")
+        assertEquals("ja", b.words[0].language)
+        b.countReply("r1", "[ja] こんにちは！今日はいい天気ですね。")
+        assertEquals(1, b.words[0].uses)
+        assertTrue(LearningBook.contains("我喜欢学习中文", "学习"))
+    }
+
+    @Test
+    fun tachCauTiengNhatTrung() {
+        assertEquals(listOf("こんにちは。", "元気ですか？", "はい！"), LearningBook.splitSentences("こんにちは。元気ですか？はい！"))
+    }
+
+    @Test
+    fun ngonNguDuocBoSungKhiTuDaCoMaChuaBiet() {
+        val b = LearningBook(clock = { 0L })
+        b.addWord("bonjour", "xin chào")
+        b.addWord("Bonjour", "xin chào", language = "fr")
+        assertEquals("fr", b.words.single().language)
+        val s = b.addSentence("Bonjour à tous", "Chào mọi người", language = "fr").sentence
+        assertEquals("fr", s.language)
+    }
+}

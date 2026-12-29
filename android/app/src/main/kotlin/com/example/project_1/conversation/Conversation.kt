@@ -393,21 +393,22 @@ class GeminiClient(private val apiKey: String, models: List<String>) {
 
     /**
      * Nghĩa tiếng Việt của [word] trong ngữ cảnh [sentence] và nghĩa của cả câu (để lưu từ/câu khi chạm).
-     * [word] null: chỉ dịch câu. Trả về (nghĩa từ, nghĩa câu).
+     * [word] null: chỉ dịch câu. Câu có thể là bất kỳ thứ tiếng nào. Trả về (nghĩa từ, nghĩa câu, mã ngôn ngữ BCP-47 của câu).
      */
-    fun explain(word: String?, sentence: String): Pair<String, String> {
+    fun explain(word: String?, sentence: String): Triple<String, String, String> {
         val prompt = buildString {
-            append("Bạn là từ điển Anh-Việt. Câu: \"").append(sentence).append("\".\n")
+            append("Bạn là từ điển đa ngôn ngữ, giải thích bằng tiếng Việt. Câu (có thể là bất kỳ thứ tiếng nào): \"").append(sentence).append("\".\n")
             if (word != null) append("Cho biết nghĩa tiếng Việt NGẮN GỌN của từ \"").append(word).append("\" đúng theo ngữ cảnh câu này.\n")
             append("Và dịch cả câu sang tiếng Việt tự nhiên.\n")
-            append("Chỉ trả về JSON: {\"word_meaning\": \"...\", \"sentence_meaning\": \"...\"}")
+            append("Cho biết mã ngôn ngữ BCP-47 của câu (ví dụ en, ja, fr, zh, ko).\n")
+            append("Chỉ trả về JSON: {\"word_meaning\": \"...\", \"sentence_meaning\": \"...\", \"language\": \"...\"}")
         }
         val body = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
             .put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("temperature", 0))
         val raw = text(generate(body, chatModels)).trim()
         val json = runCatching { JSONObject(raw.substring(raw.indexOf('{'), raw.lastIndexOf('}') + 1)) }.getOrElse { JSONObject() }
-        return json.optString("word_meaning").trim() to json.optString("sentence_meaning").trim()
+        return Triple(json.optString("word_meaning").trim(), json.optString("sentence_meaning").trim(), json.optString("language").trim())
     }
 
     private fun parts(response: JSONObject): List<JSONObject> {
@@ -480,17 +481,11 @@ class GeminiClient(private val apiKey: String, models: List<String>) {
                 "im lặng hoặc không trả lời nữa (ví dụ: 'tạm dừng', 'dừng lại', 'thôi nghỉ đi', " +
                 "'đừng nghe nữa'). Không gọi khi người dùng chỉ hỏi về việc dừng."
         private const val SYSTEM_PROMPT =
-            "Bạn là trợ lý trò chuyện bằng giọng nói. Câu trả lời sẽ được đọc to, nên hãy trả lời ngắn gọn " +
-                "(thường 1 đến 3 câu), tự nhiên như nói chuyện, không dùng markdown, danh sách, ký hiệu hay emoji.\n" +
-                "NGÔN NGỮ: luôn trả lời bằng đúng ngôn ngữ mà người dùng dùng trong lượt nói gần nhất " +
-                "(nói tiếng Anh thì trả lời tiếng Anh, tiếng Nhật thì trả lời tiếng Nhật...), kể cả khi các lượt trước " +
-                "dùng ngôn ngữ khác. Nếu một câu trộn nhiều thứ tiếng, dùng ngôn ngữ chính của câu đó. Không chắc thì dùng tiếng Việt.\n" +
-                "BẮT BUỘC: mở đầu câu trả lời bằng mã ngôn ngữ BCP-47 trong ngoặc vuông, ví dụ [vi], [en], [ja], [fr], " +
-                "rồi mới tới nội dung. Mã này dùng để chọn giọng đọc và sẽ không được đọc lên.\n" +
-                "Người dùng gửi văn bản do máy tự chép từ giọng nói (viết thường, không dấu câu, có thể sai vài chữ; hãy đoán ý hợp lý), " +
-                "hoặc gửi thẳng đoạn ghi âm giọng nói (hãy nghe kỹ và trả lời nội dung trong đó).\n" +
-                "Khi người dùng muốn tạm dừng, hãy gọi tool pause_conversation và nói một câu xác nhận ngắn. " +
-                "Khi đang tạm dừng, người dùng gọi tên 'Duy' để tiếp tục."
+            "Trợ lý trò chuyện bằng giọng nói. Trả lời ngắn 1–3 câu, không markdown hay emoji. " +
+                "Trả lời bằng đúng ngôn ngữ người dùng vừa nói, mở đầu bằng mã ngôn ngữ như [vi], [en]. " +
+                "Nếu có yêu cầu trả lời bằng ngôn ngữ nào đó, ưu tiên trả lời bằng ngôn ngữ người dùng yêu cầu. " +
+                "Lời người dùng là bản chép tự động hoặc file ghi âm. " +
+                "Muốn tạm dừng thì gọi pause_conversation; gọi \"Duy\" để tiếp tục."
 
         /** Các model trong tài khoản dùng được với generateContent. */
         fun listModels(apiKey: String): List<String> {

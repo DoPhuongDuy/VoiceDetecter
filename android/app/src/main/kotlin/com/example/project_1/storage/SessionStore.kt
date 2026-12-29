@@ -50,6 +50,25 @@ class SessionStore(root: File) {
         SavedSession(id, JSONObject(File(folder, SavedSession.META).readText()), folder)
     }
 
+    /** Đáp án của phiên (chữ đúng người dùng đã nói), lưu trong meta.json. Rỗng thì xóa. */
+    fun setAnswer(id: String, text: String) {
+        val file = File(File(dir, id), SavedSession.META)
+        check(file.isFile) { "Không còn phiên $id" }
+        val meta = JSONObject(file.readText())
+        if (text.isBlank()) meta.remove("answer") else meta.put("answer", text.trim())
+        file.writeText(meta.toString(2))
+    }
+
+    /** Đặt tên dễ nhớ cho phiên (lưu trong meta.json; thư mục và tệp giữ nguyên). Tên rỗng thì bỏ tên. */
+    fun rename(id: String, name: String) {
+        val folder = File(dir, id)
+        val file = File(folder, SavedSession.META)
+        check(file.isFile) { "Không còn phiên $id" }
+        val meta = JSONObject(file.readText())
+        if (name.isBlank()) meta.remove("name") else meta.put("name", name.trim())
+        file.writeText(meta.toString(2))
+    }
+
     fun delete(id: String) {
         File(dir, id).deleteRecursively()
     }

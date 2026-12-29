@@ -42,7 +42,7 @@ class LearningStore(private val file: File, private val onChanged: () -> Unit = 
             .put("settings", JSONObject().put("wordsPerReply", book.settings.wordsPerReply).put("usesToLearn", book.settings.usesToLearn))
             .put("words", JSONArray(book.words.map { w ->
                 JSONObject()
-                    .put("id", w.id).put("text", w.text).put("status", w.status.name)
+                    .put("id", w.id).put("text", w.text).put("status", w.status.name).put("language", w.language)
                     .put("createdAt", w.createdAt).put("learnedAt", w.learnedAt ?: JSONObject.NULL)
                     .put("countedReplies", JSONArray(w.countedReplies.toList()))
                     .put("meanings", JSONArray(w.meanings.map { m ->
@@ -51,7 +51,7 @@ class LearningStore(private val file: File, private val onChanged: () -> Unit = 
                     }))
             }))
             .put("sentences", JSONArray(book.sentences.map { s ->
-                JSONObject().put("id", s.id).put("text", s.text).put("translation", s.translation)
+                JSONObject().put("id", s.id).put("text", s.text).put("translation", s.translation).put("language", s.language)
                     .put("context", s.context).put("createdAt", s.createdAt)
             }))
         file.parentFile?.mkdirs()
@@ -85,12 +85,16 @@ class LearningStore(private val file: File, private val onChanged: () -> Unit = 
                     countedReplies = LinkedHashSet((0 until counted.length()).map { counted.getString(it) }),
                     createdAt = w.optLong("createdAt"),
                     learnedAt = if (w.isNull("learnedAt")) null else w.optLong("learnedAt"),
+                    language = w.optString("language"),
                 )
             }
             val sentences = json.optJSONArray("sentences") ?: JSONArray()
             for (i in 0 until sentences.length()) {
                 val s = sentences.getJSONObject(i)
-                b.sentences += Sentence(s.getLong("id"), s.getString("text"), s.optString("translation"), s.optString("context"), s.optLong("createdAt"))
+                b.sentences += Sentence(
+                    s.getLong("id"), s.getString("text"), s.optString("translation"), s.optString("context"),
+                    s.optLong("createdAt"), s.optString("language"),
+                )
             }
             val maxId = (b.words.flatMap { w -> listOf(w.id) + w.meanings.map { it.id } } + b.sentences.map { it.id }).maxOrNull() ?: 0
             b.nextId = maxOf(json.optLong("nextId", 1), maxId + 1)
@@ -111,6 +115,7 @@ class LearningStore(private val file: File, private val onChanged: () -> Unit = 
             "target" to target,
             "createdAt" to w.createdAt,
             "learnedAt" to w.learnedAt,
+            "language" to w.language,
             "meanings" to w.meanings.map {
                 mapOf("id" to it.id, "meaning" to it.meaning, "example" to it.example, "exampleVi" to it.exampleVi)
             },
@@ -122,6 +127,7 @@ class LearningStore(private val file: File, private val onChanged: () -> Unit = 
             "translation" to s.translation,
             "context" to s.context,
             "createdAt" to s.createdAt,
+            "language" to s.language,
         )
     }
 }

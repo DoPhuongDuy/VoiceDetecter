@@ -74,6 +74,33 @@ class ConversationController extends ChangeNotifier {
   double voice = 0;
   int silenceMs = 700;
 
+  /// Lọc tiếng người khác lọt qua tách giọng, theo từng câu (mặc định bật).
+  bool leakGate = true;
+
+  /// Bộ lọc âm thanh đang bật (chỉnh ở tab Tách giọng).
+  bool highPass = false;
+  bool rnnoise = false;
+
+  /// Đọc lại các cài đặt chỉnh ở tab Tách giọng (bộ lọc, lọc tiếng lọt) để hiện dòng "Đang dùng".
+  Future<void> refreshSettings() async {
+    final filters = await _channel.invokeMapMethod<String, Object?>('filters');
+    highPass = filters?['highPass'] as bool? ?? false;
+    rnnoise = filters?['rnnoise'] as bool? ?? false;
+    leakGate = await _channel.invokeMethod<bool>('leakGate') ?? true;
+    notifyListeners();
+  }
+
+  /// Những thứ sẽ được dùng khi bắt đầu trò chuyện (chỉ liệt kê cái đang bật).
+  List<String> get activeFeatures => [
+    'Tách giọng int8',
+    if (highPass) 'Lọc thông cao 80 Hz',
+    if (rnnoise) 'RNNoise',
+    if (leakGate) 'Lọc tiếng lọt (ECAPA khi nghi ngờ)',
+    'Silero VAD',
+    'STT Sherpa trên máy',
+    sendAudio ? 'Gửi giọng nói cho Gemini' : 'Gửi văn bản cho Gemini',
+  ];
+
   /// Tốc độ đọc câu trả lời (1 = bình thường).
   double speechRate = 1.0;
 
@@ -105,6 +132,7 @@ class ConversationController extends ChangeNotifier {
 
   /// Mở kết nối chat (gọi khi người dùng vào tab Trò chuyện). Đã kết nối thì không làm lại, trừ khi [force].
   Future<void> connect({bool force = false}) async {
+    unawaited(refreshSettings());
     _wantConnection = true;
     if (!hasKey) return;
     await _call('connectChat', {'force': force});
@@ -113,6 +141,7 @@ class ConversationController extends ChangeNotifier {
   Future<void> _load() async {
     try {
       enrolled = await _channel.invokeMethod<bool>('isEnrolled') ?? false;
+      leakGate = await _channel.invokeMethod<bool>('leakGate') ?? true;
       _applyStatus(
         await _channel.invokeMapMethod<String, Object?>('geminiStatus'),
       );
@@ -179,7 +208,7 @@ class ConversationController extends ChangeNotifier {
             replyId: e['replyId'] as String?,
           ),
         );
-      case 'learningNote':
+      case 'learningNote' || 'leakNote':
         messages.add(
           ChatMessage(
             fromUser: false,
@@ -249,6 +278,12 @@ class ConversationController extends ChangeNotifier {
   Future<void> saveSpeechRate() =>
       _call('setSpeechRate', {'value': speechRate});
 
+  Future<void> setLeakGate(bool value) async {
+    leakGate = value;
+    notifyListeners();
+    await _call('setLeakGate', {'on': value});
+  }
+
   void setSilence(int value) {
     silenceMs = value;
     notifyListeners();
@@ -263,6 +298,7 @@ class ConversationController extends ChangeNotifier {
       );
       return;
     }
+    await refreshSettings();
     // Để thông báo khi chạy nền (nhường/lấy lại micro) hiện được; từ chối thì vẫn trò chuyện bình thường.
     await _channel.invokeMethod<bool>('requestNotifications');
     messages.clear();
@@ -275,7 +311,8 @@ class ConversationController extends ChangeNotifier {
       'model': SeparatorModel.int8.name,
       'silenceMs': silenceMs,
       'selfTest': selfTest,
-      'sendAudio': sendAudio, 'script': script,
+      'sendAudio': sendAudio,
+      'script': script,
     });
   }
 

@@ -27,6 +27,8 @@ class Word(
     val countedReplies: LinkedHashSet<String>,
     val createdAt: Long,
     var learnedAt: Long? = null,
+    /** Mã ngôn ngữ BCP-47 của từ (en, ja, fr...), dùng để phát âm đúng. Rỗng nếu chưa biết. */
+    var language: String = "",
 ) {
     val key get() = LearningBook.wordKey(text)
     val uses get() = countedReplies.size
@@ -39,6 +41,8 @@ class Sentence(
     var translation: String,
     var context: String,
     val createdAt: Long,
+    /** Mã ngôn ngữ BCP-47 của câu. */
+    var language: String = "",
 ) {
     val key get() = LearningBook.sentenceKey(text)
 }
@@ -82,19 +86,26 @@ class LearningBook(
      * Thêm từ. Chưa có: tạo mới (đang học). Đã có: không tạo bản ghi trùng, không đổi trạng thái
      * hay bộ đếm; nếu là nghĩa mới thì thêm nghĩa và ngữ cảnh vào bản ghi hiện có.
      */
-    fun addWord(text: String, meaning: String, example: String = "", exampleVi: String = ""): AddWordResult {
+    fun addWord(
+        text: String,
+        meaning: String,
+        example: String = "",
+        exampleVi: String = "",
+        language: String = "",
+    ): AddWordResult {
         val clean = cleanWord(text)
         require(clean.isNotEmpty()) { "Từ rỗng" }
         val now = clock()
         val existing = findWord(clean)
         if (existing == null) {
-            val word = Word(newId(), clean, WordStatus.LEARNING, ArrayList(), LinkedHashSet(), now)
+            val word = Word(newId(), clean, WordStatus.LEARNING, ArrayList(), LinkedHashSet(), now, language = language.trim())
             if (meaning.isNotBlank() || example.isNotBlank()) {
                 word.meanings += Meaning(newId(), meaning.trim(), example.trim(), exampleVi.trim(), now)
             }
             words += word
             return AddWordResult(AddWordOutcome.ADDED, word)
         }
+        if (existing.language.isBlank() && language.isNotBlank()) existing.language = language.trim()
         val sameMeaning = existing.meanings.firstOrNull { meaningKey(it.meaning) == meaningKey(meaning) }
         if (meaning.isNotBlank() && sameMeaning == null) {
             existing.meanings += Meaning(newId(), meaning.trim(), example.trim(), exampleVi.trim(), now)
@@ -110,14 +121,15 @@ class LearningBook(
     }
 
     /** Thêm câu cần học; câu đã có (không phân biệt hoa thường, dấu câu, khoảng trắng) thì không thêm. */
-    fun addSentence(text: String, translation: String = "", context: String = ""): AddSentenceResult {
+    fun addSentence(text: String, translation: String = "", context: String = "", language: String = ""): AddSentenceResult {
         val clean = text.trim()
         require(sentenceKey(clean).isNotEmpty()) { "Câu rỗng" }
         findSentence(clean)?.let { existing ->
             if (existing.translation.isBlank() && translation.isNotBlank()) existing.translation = translation.trim()
+            if (existing.language.isBlank() && language.isNotBlank()) existing.language = language.trim()
             return AddSentenceResult(AddSentenceOutcome.EXISTS, existing)
         }
-        val sentence = Sentence(newId(), clean, translation.trim(), context.trim(), clock())
+        val sentence = Sentence(newId(), clean, translation.trim(), context.trim(), clock(), language.trim())
         sentences += sentence
         return AddSentenceResult(AddSentenceOutcome.ADDED, sentence)
     }
@@ -204,16 +216,23 @@ class LearningBook(
 
         private fun meaningKey(text: String) = text.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
 
-        /** [text] có chứa nguyên từ [word] không (không phân biệt hoa thường, không tính khi là một phần của từ khác). */
+        /** Chữ của các thứ tiếng viết liền không có dấu cách (Hán, Nhật, Thái, Lào, Khmer, Myanmar). */
+        private val noSpaceScript = Regex("[\\p{IsHan}\\p{IsHiragana}\\p{IsKatakana}\\p{IsThai}\\p{IsLao}\\p{IsKhmer}\\p{IsMyanmar}]")
+
+        /**
+         * [text] có chứa nguyên từ [word] không (không phân biệt hoa thường). Với thứ tiếng có dấu cách,
+         * không tính khi chỉ là một phần của từ khác; với tiếng viết liền (Nhật, Trung, Thái...) thì so chuỗi con.
+         */
         fun contains(text: String, word: String): Boolean {
             val w = cleanWord(word)
             if (w.isEmpty()) return false
+            if (noSpaceScript.containsMatchIn(w)) return text.contains(w, ignoreCase = true)
             val pattern = Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(w) + "(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
             return pattern.containsMatchIn(text)
         }
 
-        /** Tách câu trả lời thành từng câu (theo dấu . ! ? …). */
+        /** Tách câu trả lời thành từng câu (theo . ! ? … và 。！？ của tiếng Nhật/Trung). */
         fun splitSentences(text: String): List<String> =
-            text.split(Regex("(?<=[.!?…])\\s+")).map { it.trim() }.filter { it.isNotEmpty() }
+            text.split(Regex("(?<=[.!?…])\\s+|(?<=[。！？])\\s*")).map { it.trim() }.filter { it.isNotEmpty() }
     }
 }

@@ -119,6 +119,9 @@ class _LearningPageState extends State<LearningPage> {
   }
 }
 
+/// Ngôn ngữ để phát âm; dữ liệu cũ chưa có mã ngôn ngữ thì đọc bằng tiếng Anh.
+String _lang(String language) => language.isEmpty ? 'en' : language;
+
 void _snack(BuildContext context, String? message) {
   if (message == null || !context.mounted) return;
   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
@@ -186,8 +189,12 @@ class _WordTile extends StatelessWidget {
           Expanded(child: Text(w.text, style: theme.textTheme.titleMedium)),
           if (!w.learned)
             Tooltip(
-              message: 'AI đã dùng từ này trong ${w.uses} câu trả lời, cần ${w.target}',
-              child: Chip(label: Text(w.progress), visualDensity: VisualDensity.compact),
+              message:
+                  'AI đã dùng từ này trong ${w.uses} câu trả lời, cần ${w.target}',
+              child: Chip(
+                label: Text(w.progress),
+                visualDensity: VisualDensity.compact,
+              ),
             ),
         ],
       ),
@@ -204,7 +211,7 @@ class _WordTile extends StatelessWidget {
       leading: IconButton(
         tooltip: 'Phát âm "${w.text}"',
         icon: const Icon(Icons.volume_up),
-        onPressed: () => learning.speak(w.text),
+        onPressed: () => learning.speak(w.text, language: _lang(w.language)),
       ),
       childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
       expandedCrossAxisAlignment: CrossAxisAlignment.start,
@@ -244,7 +251,8 @@ class _WordTile extends StatelessWidget {
                   IconButton(
                     tooltip: 'Phát âm câu ví dụ',
                     icon: const Icon(Icons.record_voice_over_outlined),
-                    onPressed: () => learning.speak(m.example),
+                    onPressed: () =>
+                        learning.speak(m.example, language: _lang(w.language)),
                   ),
               ],
             ),
@@ -435,7 +443,8 @@ class _SentenceList extends StatelessWidget {
           leading: IconButton(
             tooltip: 'Phát âm câu',
             icon: const Icon(Icons.volume_up),
-            onPressed: () => learning.speak(s.text),
+            onPressed: () =>
+                learning.speak(s.text, language: _lang(s.language)),
           ),
           onTap: () => showSaveSheet(context, learning, s.text),
           trailing: PopupMenuButton<String>(
