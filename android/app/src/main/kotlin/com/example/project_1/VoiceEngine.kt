@@ -325,6 +325,8 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         player.stop()
         val saved = checkNotNull(sessions.get(id)) { "Không còn phiên $id" }
         val profile = selectedProfile("Chạy lại phiên $id")
+        // Đáp án (chữ người dùng tự nhập) đi theo sang phiên chạy lại để so tiếp.
+        val answer = saved.meta.optString("answer").takeIf { it.isNotBlank() }
         setState(State.PROCESSING)
         submit {
             val raw = saved.raw()
@@ -333,7 +335,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             blocks.put(END)
             separate(
                 blocks, AtomicLong(raw.size.toLong()), null, profile, model,
-                reference = null, source = "replay", replayOf = id, realtime = false,
+                reference = null, source = "replay", replayOf = id, realtime = false, answer = answer,
             )
         }
     }
@@ -347,6 +349,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         reference: FloatArray?,
         source: String,
         replayOf: String? = null,
+        answer: String? = null,
         realtime: Boolean = true,
         extraCandidates: List<VoiceProfile> = emptyList(),
     ) {
@@ -429,6 +432,13 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             )
         }
 
+        val gateOn = leakGateEnabled()
+        val utterances = try {
+            analyzeUtterances(mix, voice, embedding, filters, gateOn)
+        } catch (e: Exception) {
+            Log.w(TAG, "Không phân tích được từng câu: ${e.message}")
+            emptyList()
+        }
         val seconds = mix.size.toDouble() / SAMPLE_RATE
         val before = speakers.matches(mix, listOf(profile)).firstOrNull()?.similarity
         val result = mapOf(
@@ -436,6 +446,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             "model" to model,
             "source" to source,
             "replayOf" to replayOf,
+            "answer" to answer,
             "profile" to profile.toMap(),
             "seconds" to seconds,
             "rtf" to busyNanos / 1e9 / max(seconds, 0.001),
@@ -451,6 +462,8 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             "sdrAfter" to reference?.let { AudioMath.siSdr(voice, filters.preprocess(it)) },
             "matches" to matches.map { it.toMap() },
             "mismatch" to mismatch,
+            "leakGate" to gateOn,
+            "utterances" to utterances,
         )
         val sessionId = try {
             val meta = org.json.JSONObject(result.filterValues { it !is Double || it.isFinite() })
@@ -472,6 +485,100 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         setState(State.IDLE)
     }
 
+    // ---- Phân tích từng câu (giống chuỗi của Trò chuyện) ----
+
+    /**
+     * Chạy lại trên bản đã tách đúng chuỗi của Trò chuyện để tự kiểm tra: Silero VAD chốt câu, lọc tiếng
+     * lọt (tỉ lệ năng lượng sau/trước REAL-TSE, ECAPA khi nghi ngờ và đủ dài) rồi STT trên máy cho từng câu.
+     * [mix] và [voice] đã khớp thời gian (cùng độ dài). Không gửi gì ra ngoài.
+     */
+    private fun analyzeUtterances(
+        mix: FloatArray,
+        voice: FloatArray,
+        embedding: FloatArray,
+        filters: FilterSettings,
+        gateOn: Boolean,
+    ): List<Map<String, Any?>> {
+        val frame = SileroVad.FRAME
+        val pre = filters.preprocess(mix)
+        val probs = SileroVad(store).push(voice)
+        val segmenter = Segmenter(700)
+        val gate = if (gateOn) LeakGate() else null
+        val rec = recognizer()
+        val out = ArrayList<Map<String, Any?>>()
+        var count = 0
+        fun handle(segment: Segment, index: Int) {
+            when (segment) {
+                Segment.Start -> {
+                    gate?.begin()
+                    count = 0
+                }
+                is Segment.Audio -> count++
+                is Segment.End -> {
+                    val end = index + 1
+                    val start = maxOf(0, end - count)
+                    if (segment.keep) {
+                        val verdict = gate?.decide { audio -> speakerSimilarity(audio, embedding) }
+                        // Bỏ bớt im lặng cuối câu (giữ khoảng 200 ms) như khi gửi STT trong Trò chuyện.
+                        val last = maxOf(start + 1, end - maxOf(0, segment.silentFrames - 6))
+                        val from = start * frame
+                        val to = minOf(voice.size, last * frame)
+                        val text = transcribe(rec, voice.copyOfRange(from, to))
+                        out += mapOf(
+                            "from" to from,
+                            "to" to to,
+                            "startMs" to from * 1000 / SAMPLE_RATE,
+                            "endMs" to to * 1000 / SAMPLE_RATE,
+                            "kept" to (verdict?.accept ?: true),
+                            "reason" to (verdict?.reason ?: "không lọc"),
+                            "ratioDb" to verdict?.medianRatioDb,
+                            "voicedMs" to verdict?.voicedMs,
+                            "peakPostDb" to verdict?.peakPostDb,
+                            "similarity" to verdict?.similarity,
+                            "ecapaMs" to verdict?.ecapaMs,
+                            "text" to text,
+                        )
+                    }
+                    gate?.reset()
+                }
+            }
+        }
+        for ((i, p) in probs.withIndex()) {
+            val post = voice.copyOfRange(i * frame, (i + 1) * frame)
+            gate?.observe(FrameStats(p, FrameStats.rmsDb(post), FrameStats.rmsDb(pre.copyOfRange(i * frame, (i + 1) * frame))), post)
+            segmenter.accept(post, p) { handle(it, i) }
+        }
+        segmenter.reset { handle(it, probs.size - 1) } // câu còn dở ở cuối bản thu
+        Log.i(TAG, "Phân tích từng câu: ${out.size} câu, lọc tiếng lọt=$gateOn")
+        return out
+    }
+
+    /** Chép lời một đoạn bằng Sherpa-ONNX trên máy (đệm 0,8 s im lặng để chép nốt chữ cuối). */
+    private fun transcribe(rec: com.k2fsa.sherpa.onnx.OnlineRecognizer, audio: FloatArray): String {
+        val stream = rec.createStream("")
+        return try {
+            stream.acceptWaveform(audio, SAMPLE_RATE)
+            stream.acceptWaveform(FloatArray(SAMPLE_RATE * 8 / 10), SAMPLE_RATE)
+            stream.inputFinished()
+            while (rec.isReady(stream)) rec.decode(stream)
+            rec.getResult(stream).text.trim()
+        } finally {
+            stream.release()
+        }
+    }
+
+    /** Nghe riêng một câu của bản đã tách đang mở; trả về đường dẫn tệp tạm để giao diện biết đang phát gì. */
+    fun playClip(from: Int, to: Int): String {
+        val voice = separated
+        check(voice.isNotEmpty()) { "Chưa có bản đã tách" }
+        val clip = voice.copyOfRange(from.coerceIn(0, voice.size), to.coerceIn(0, voice.size))
+        val file = File(context.cacheDir, "clip_${from}_$to.wav")
+        writeWav(file, clip)
+        player.stop()
+        filePlayer.play(file)
+        return file.absolutePath
+    }
+
     // ---- Phiên test đã lưu ----
 
     fun listSessions(): List<Map<String, Any?>> = sessions.list().map { s ->
@@ -488,12 +595,19 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             "similarityAfter" to m.optDouble("similarityAfter").takeIf { !it.isNaN() },
             "sdrAfter" to m.optDouble("sdrAfter").takeIf { !it.isNaN() },
             "mismatch" to m.optBoolean("mismatch"),
+            "name" to m.optString("name").takeIf { it.isNotEmpty() },
+            "answer" to m.optString("answer").takeIf { it.isNotBlank() && it != "null" },
             "highPass" to m.optBoolean("highPass"),
             "rnnoise" to m.optBoolean("rnnoise"),
         )
     }
 
     fun deleteSession(id: String) = sessions.delete(id)
+
+    fun renameSession(id: String, name: String) = sessions.rename(id, name)
+
+    /** Lưu đáp án (chữ đúng người dùng đã nói) cho phiên, để so với chữ STT. Rỗng thì xóa đáp án. */
+    fun setAnswer(id: String, text: String) = sessions.setAnswer(id, text)
 
     /** Mở lại một phiên: nạp âm thanh để nghe A/B và hiện lại kết quả đã lưu. */
     fun loadSession(id: String) {
@@ -1057,6 +1171,8 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         model: String,
         silenceMs: Int,
         asr: StreamingAsr,
+        gateOn: Boolean = leakGateEnabled(),
+        onVerdict: ((LeakVerdict, Boolean) -> Unit)? = null,
     ) {
         // Tạo mới mỗi lần bật lại micro: giữ trạng thái cũ qua khoảng tắt micro làm méo âm thanh lúc nối.
         var separator = StreamingSeparator(store, "separator_$model.onnx", embedding)
@@ -1064,8 +1180,12 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         val filters = filterSettings()
         var highPass = if (filters.highPass) HighPass() else null
         var denoiser = if (filters.rnnoise) RnNoise() else null
-        Log.i(TAG, "Trò chuyện: bộ lọc ${filters.toMap()}")
+        Log.i(TAG, "Trò chuyện: bộ lọc ${filters.toMap()}, lọc tiếng lọt=$gateOn")
         val segmenter = Segmenter(silenceMs)
+        // Mẫu trước REAL-TSE, khớp từng mẫu với đầu ra (REAL-TSE và RNNoise đã bù trễ). Giới hạn 3 s.
+        // Tắt lọc thì không tạo gì cả: không đồng bộ, không tính RMS, không LeakGate, không ECAPA.
+        val tap = if (gateOn) AlignedTap(SAMPLE_RATE * 3) else null
+        val gate = if (gateOn) LeakGate() else null
         var frames = FloatArray(0)
         var lagLogged = 0L
         fun updateHearing() {
@@ -1081,6 +1201,8 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
                 // YIELD: micro bị lấy giữa chừng, câu đang nói dở không đủ nên bỏ.
                 segmenter.reset(discard = block === YIELD, out = asr::push)
                 frames = FloatArray(0)
+                tap?.reset()
+                gate?.reset()
                 separator = StreamingSeparator(store, "separator_$model.onnx", embedding)
                 vad = SileroVad(store)
                 highPass = if (filters.highPass) HighPass() else null
@@ -1095,7 +1217,9 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
                 Log.w(TAG, "Xử lý chậm hơn thời gian thực: còn ${blocks.size} khối chờ")
             }
             if (!listening) continue // khối thu trước lúc tắt micro
-            val separatedRaw = separator.push(highPass?.process(block) ?: block)
+            val before = highPass?.process(block) ?: block
+            tap?.push(before)
+            val separatedRaw = separator.push(before)
             val voice = denoiser?.push(separatedRaw) ?: separatedRaw
             if (voice.isEmpty()) continue
             val probs = vad.push(voice)
@@ -1106,16 +1230,156 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
                 frames = frames.copyOfRange(SileroVad.FRAME, frames.size)
                 peak = max(peak, p)
                 if (!listening) break
+                // Số liệu khung: mức sau / trước REAL-TSE trên đúng cùng một đoạn thời gian.
+                if (gate != null && tap != null) {
+                    gate.observe(FrameStats(p, FrameStats.rmsDb(frame), FrameStats.rmsDb(tap.take(SileroVad.FRAME))), frame)
+                }
                 segmenter.accept(frame, p) { segment ->
-                    asr.push(segment)
-                    if (segment is Segment.End && segment.keep) pauseMic()
+                    when (segment) {
+                        Segment.Start -> {
+                            gate?.begin()
+                            asr.push(segment)
+                        }
+                        is Segment.Audio -> asr.push(segment)
+                        is Segment.End -> {
+                            var keep = segment.keep
+                            if (segment.keep && gate != null) {
+                                val verdict = gate.decide { audio -> speakerSimilarity(audio, embedding) }
+                                Log.i(TAG, "Lọc tiếng lọt: $verdict")
+                                onVerdict?.invoke(verdict, true)
+                                if (!verdict.accept) {
+                                    keep = false
+                                    emit(mapOf("type" to "leakNote", "message" to "Bỏ qua một câu nghi là tiếng người khác lọt vào (${verdict.reason})"))
+                                }
+                            }
+                            gate?.reset()
+                            asr.push(if (keep == segment.keep) segment else Segment.End(false, segment.silentFrames))
+                            if (keep) pauseMic()
+                        }
+                    }
                 }
             }
             updateHearing()
             emit(mapOf("type" to "vad", "value" to peak.toDouble()))
         }
+        if (tap != null && (tap.dropped > 0 || tap.underflows > 0)) Log.w(TAG, "Đồng bộ trước/sau: bỏ ${tap.dropped} mẫu, thiếu ${tap.underflows} lần")
         denoiser?.close()
         hearing = false
+    }
+
+    /**
+     * Bài đo cục bộ cho lọc tiếng lọt (chỉ bản debug, mở bằng ADB): chạy đúng chuỗi Trò chuyện
+     * (REAL-TSE -> VAD -> LeakGate -> ASR trên máy) với các câu dựng sẵn có nhãn từ âm thanh demo.
+     * Không gọi Gemini, không đụng mẫu giọng hay phiên của người dùng. Kết quả ghi vào logcat (LeakBench).
+     */
+    fun runLeakBench(gateOn: Boolean, model: String = "int8") {
+        check(state == State.IDLE) { "Đang bận" }
+        setState(State.DEMO)
+        submit {
+            fun asset(name: String) = readWav(context.assets.open("demo/$name.wav"))
+            val male = asset("target")
+            val female = asset("others")
+            fun slice(x: FloatArray, from: Double, to: Double, gain: Float) =
+                FloatArray(((to - from) * SAMPLE_RATE).toInt()) { i -> x[(from * SAMPLE_RATE).toInt() + i % (x.size - (from * SAMPLE_RATE).toInt())] * gain }
+            fun mix(a: FloatArray, b: FloatArray) = FloatArray(maxOf(a.size, b.size)) { i ->
+                ((if (i < a.size) a[i] else 0f) + (if (i < b.size) b[i] else 0f)).coerceIn(-1f, 1f)
+            }
+            // Câu có nhãn: giọng đích (nam) = người dùng, giọng nữ = người khác.
+            val cases = listOf(
+                Triple("A chồng tiếng, đích 0 dB", true, mix(slice(male, 0.0, 3.5, 0.6f), slice(female, 0.0, 3.5, 0.6f))),
+                Triple("B chỉ tiếng lọt", false, slice(female, 3.5, 7.0, 0.6f)),
+                Triple("C đích nói nhỏ -12 dB", true, slice(male, 3.5, 7.0, 0.15f)),
+                Triple("D chồng tiếng, đích -10 dB", true, mix(slice(male, 6.5, 10.0, 0.19f), slice(female, 6.5, 10.0, 0.6f))),
+                Triple("E tiếng lọt to +6 dB", false, slice(female, 0.0, 3.5, 1.0f)),
+            )
+            val enrolled = speakers.enroll(filterSettings().preprocess(asset("enroll")))
+            val rec = recognizer()
+            val blocks = LinkedBlockingQueue<FloatArray>()
+            val verdicts = ArrayList<LeakVerdict>()
+            val texts = ArrayList<String>()
+            listening = true
+            val asr = StreamingAsr(rec, onPartial = {}) { text, _ ->
+                texts += text
+                // Không có trợ lý: chép xong thì bật lại "micro" ngay như khi lượt trả lời kết thúc.
+                blocks.put(PAUSE)
+                listening = true
+            }
+            // Đo CPU/RAM mỗi giây bằng bộ đo của app.
+            val cpu = ArrayList<Double>()
+            val ram = ArrayList<Double>()
+            val sampler = Executors.newSingleThreadScheduledExecutor()
+            stats.sample()
+            sampler.scheduleWithFixedDelay({
+                val s = stats.sample()
+                (s["appCpuPercent"] as Double?)?.let { cpu += it }
+                ram += s["appRamMb"] as Double
+            }, 1, 1, java.util.concurrent.TimeUnit.SECONDS)
+            val started = System.nanoTime()
+            thread(name = "leak-bench-source") {
+                var fed = 0L
+                fun feed(x: FloatArray) {
+                    var at = 0
+                    while (at < x.size) {
+                        val end = minOf(at + DEMO_BLOCK, x.size)
+                        fed += end - at
+                        val due = started + fed * 1_000_000_000L / SAMPLE_RATE
+                        Thread.sleep(max(0L, (due - System.nanoTime()) / 1_000_000))
+                        blocks.put(x.copyOfRange(at, end))
+                        at = end
+                    }
+                }
+                feed(FloatArray(SAMPLE_RATE)) // 1 s im lặng đầu
+                for ((label, _, audio) in cases) {
+                    Log.i("LeakBench", "Phát $label")
+                    feed(audio)
+                    feed(FloatArray(SAMPLE_RATE * 3 / 2)) // 1,5 s im lặng để VAD chốt câu
+                }
+                feed(FloatArray(SAMPLE_RATE))
+                blocks.put(END)
+            }
+            try {
+                converse(blocks, enrolled.embedding, model, 700, asr, gateOn) { v, _ -> verdicts += v }
+            } finally {
+                Thread.sleep(1500) // chờ ASR chép nốt câu cuối
+                sampler.shutdownNow()
+                asr.close()
+                listening = true
+            }
+            val seconds = (System.nanoTime() - started) / 1e9
+            Log.i("LeakBench", "=== Lọc tiếng lọt ${if (gateOn) "BẬT" else "TẮT"}, model $model, ${"%.1f".format(seconds)} s ===")
+            verdicts.forEachIndexed { i, v -> Log.i("LeakBench", "Câu ${i + 1}: $v") }
+            Log.i("LeakBench", "Câu đã đánh giá: ${verdicts.size}, gửi STT: ${texts.size}, chữ: $texts")
+            val ecapa = verdicts.mapNotNull { it.ecapaMs }
+            Log.i(
+                "LeakBench",
+                "CPU app TB %.1f%% / max %.1f%%, RAM TB %.0f MB / max %.0f MB, ECAPA %s".format(
+                    cpu.average(), cpu.maxOrNull() ?: 0.0, ram.average(), ram.maxOrNull() ?: 0.0,
+                    if (!gateOn) "không áp dụng (tắt lọc)" else if (ecapa.isEmpty()) "CHƯA KÍCH HOẠT lần nào" else "${ecapa.size} lần, ${ecapa.joinToString()} ms",
+                ),
+            )
+            setState(State.IDLE)
+        }
+    }
+
+    /** Độ giống mẫu giọng (ECAPA sẵn có) của đoạn sau REAL-TSE; null nếu có tiếng dưới 1 giây. */
+    private fun speakerSimilarity(audio: FloatArray, embedding: FloatArray): Double? {
+        val voiced = AudioMath.keepVoiced(audio)
+        if (voiced.size < SAMPLE_RATE) return null
+        // ECAPA lỗi thì coi như không có kết quả: LeakGate sẽ ưu tiên giữ câu (trừ khi bị giảm cực mạnh).
+        return try {
+            AudioMath.cosine(encoder.embed(voiced), embedding)
+        } catch (e: Exception) {
+            Log.w(TAG, "ECAPA lỗi, bỏ qua bước so giọng: ${e.message}")
+            null
+        }
+    }
+
+    /** Lọc tiếng người khác lọt vào trong Trò chuyện (mặc định bật). */
+    fun leakGateEnabled() = audioPrefs.getBoolean("leakGate", true)
+
+    fun setLeakGate(on: Boolean) {
+        audioPrefs.edit().putBoolean("leakGate", on).apply()
+        Log.i(TAG, "Lọc tiếng lọt: $on")
     }
 
     private fun peaks(x: FloatArray, size: Int) = DoubleArray((size + LIVE_STEP - 1) / LIVE_STEP) { p ->

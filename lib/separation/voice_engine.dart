@@ -31,6 +31,14 @@ class SeparationResult {
       highPass = m['highPass'] as bool? ?? false,
       rnnoise = m['rnnoise'] as bool? ?? false,
       denoiseRtf = _d(m['denoiseRtf']),
+      leakGate = m['leakGate'] as bool? ?? false,
+      answer = (m['answer'] as String?)?.trim().isEmpty ?? true
+          ? null
+          : (m['answer'] as String).trim(),
+      utterances = [
+        for (final x in (m['utterances'] as List?) ?? const [])
+          UtteranceCheck.fromMap(x as Map<Object?, Object?>),
+      ],
       matches = [
         for (final x in (m['matches'] as List?) ?? const [])
           SpeakerMatch.fromMap(x as Map<Object?, Object?>),
@@ -79,6 +87,15 @@ class SeparationResult {
 
   /// Thời gian RNNoise chạy chia cho thời lượng âm thanh; null khi không dùng.
   final double? denoiseRtf;
+
+  /// Lúc tách có bật lọc tiếng lọt không.
+  final bool leakGate;
+
+  /// Đáp án người dùng nhập (chữ đúng đã nói) để so với chữ STT; đi theo khi tách lại phiên.
+  String? answer;
+
+  /// Từng câu VAD chốt: quyết định lọc tiếng lọt và chữ STT (chạy trên máy, giống chuỗi Trò chuyện).
+  final List<UtteranceCheck> utterances;
   final List<double> originalWave;
   final List<double> separatedWave;
 }
@@ -157,6 +174,12 @@ class VoiceEngine extends ChangeNotifier {
   /// RNNoise sau REAL-TSE để dọn tiếng ồn còn sót.
   bool rnnoise = false;
 
+  /// Lọc tiếng người khác lọt qua tách giọng (dùng cho cả Trò chuyện).
+  bool leakGate = true;
+
+  /// Tệp tạm của câu đang nghe riêng (để hiện nút dừng đúng câu).
+  String? clipPath;
+
   /// Demo dựng sẵn: tách giọng nam (male) hay giọng nữ (female).
   String demoVoice = 'male';
 
@@ -172,6 +195,7 @@ class VoiceEngine extends ChangeNotifier {
     final filters = await _channel.invokeMapMethod<String, Object?>('filters');
     highPass = filters?['highPass'] as bool? ?? false;
     rnnoise = filters?['rnnoise'] as bool? ?? false;
+    leakGate = await _channel.invokeMethod<bool>('leakGate') ?? true;
     await refreshSessions();
     notifyListeners();
     await _call('prepare', {'model': model.name});
@@ -350,6 +374,46 @@ class VoiceEngine extends ChangeNotifier {
       'highPass': this.highPass,
       'rnnoise': this.rnnoise,
     });
+  }
+
+  Future<void> setLeakGate(bool value) async {
+    leakGate = value;
+    notifyListeners();
+    await _call('setLeakGate', {'on': value});
+  }
+
+  /// Nghe / dừng riêng một câu của bản đã tách đang mở.
+  Future<void> toggleClip(UtteranceCheck u) async {
+    if (clipPath != null && playingFile == clipPath) {
+      await _call('stopFile');
+      return;
+    }
+    _markStopped();
+    try {
+      clipPath = await _channel.invokeMethod<String>('playClip', {
+        'from': u.from,
+        'to': u.to,
+      });
+    } on PlatformException catch (e) {
+      _setError(e.message ?? e.code);
+    }
+    notifyListeners();
+  }
+
+  /// Lưu đáp án cho phiên [id] (rỗng thì xóa). Nếu phiên đó đang mở thì cập nhật luôn phần so sánh.
+  Future<void> setAnswer(String id, String text) async {
+    await _call('setAnswer', {'id': id, 'text': text});
+    final open = result;
+    if (error == null && open != null && open.sessionId == id) {
+      open.answer = text.trim().isEmpty ? null : text.trim();
+    }
+    notifyListeners();
+    await refreshSessions();
+  }
+
+  Future<void> renameSession(String id, String name) async {
+    await _call('renameSession', {'id': id, 'name': name});
+    await refreshSessions();
   }
 
   void setDemoVoice(String value) {

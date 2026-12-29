@@ -379,6 +379,14 @@ class _Controls extends StatelessWidget {
               Text('${(chat.silenceMs / 1000).toStringAsFixed(1)} s'),
             ],
           ),
+          // Chỉ hiện những thứ sẽ được dùng (chỉnh bộ lọc và lọc tiếng lọt ở tab Tách giọng).
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Text(
+              'Đang dùng: ${chat.activeFeatures.join(' · ')}',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ),
           FilledButton.icon(
             onPressed: blocker == null ? chat.start : null,
             icon: const Icon(Icons.forum),

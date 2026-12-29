@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../storage/files_page.dart';
 import '../storage/test_data.dart';
+import '../storage/transcript_compare.dart';
 import 'voice_engine.dart';
 
 class VoicePage extends StatefulWidget {
@@ -307,11 +308,14 @@ class _SessionsSection extends StatelessWidget {
               s.mismatch ? Icons.warning_amber : Icons.graphic_eq,
               color: s.mismatch ? theme.colorScheme.error : null,
             ),
+            // Ngày giờ luôn đứng đầu; nhãn tự đặt (nếu có) thay cho tên người đăng ký.
             title: Text(
-              '${_date(s.createdAt)} · ${s.profileName ?? '?'} ${s.profileLabel ?? ''}',
+              '${_date(s.createdAt)} · ${s.name ?? '${s.profileName ?? '?'} ${s.profileLabel ?? ''}'}',
             ),
             subtitle: Text(
               [
+                if (s.name != null)
+                  '${s.profileName ?? '?'} ${s.profileLabel ?? ''}',
                 s.sourceLabel,
                 s.model,
                 '${s.seconds.toStringAsFixed(1)} s',
@@ -320,6 +324,7 @@ class _SessionsSection extends StatelessWidget {
                 if (s.sdrAfter case final v?)
                   'SI-SDR ${v.toStringAsFixed(1)} dB',
                 if (s.filtersLabel.isNotEmpty) s.filtersLabel,
+                if (s.hasAnswer) 'có đáp án',
                 if (s.mismatch) 'giống người khác hơn',
               ].join(' · '),
             ),
@@ -329,6 +334,8 @@ class _SessionsSection extends StatelessWidget {
               enabled: !engine.busy,
               onSelected: (action) => switch (action) {
                 'replay' => engine.replaySession(s.id),
+                'rename' => _rename(context, engine, s),
+                'answer' => _editAnswer(context, engine, s),
                 _ => engine.deleteSession(s.id),
               },
               itemBuilder: (_) => [
@@ -338,6 +345,11 @@ class _SessionsSection extends StatelessWidget {
                   child: Text(
                     'Tách lại với mẫu ${selected?.title ?? '(chưa chọn)'}',
                   ),
+                ),
+                const PopupMenuItem(value: 'rename', child: Text('Đổi tên')),
+                PopupMenuItem(
+                  value: 'answer',
+                  child: Text(s.hasAnswer ? 'Sửa đáp án' : 'Thêm đáp án'),
                 ),
                 const PopupMenuItem(value: 'delete', child: Text('Xóa phiên')),
               ],
@@ -444,8 +456,19 @@ class _TakeSection extends StatelessWidget {
           value: engine.rnnoise,
           onChanged: engine.busy ? null : (v) => engine.setFilters(rnnoise: v),
         ),
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          controlAffinity: ListTileControlAffinity.leading,
+          title: const Text('Lọc tiếng người khác lọt vào'),
+          subtitle: const Text(
+            'Theo từng câu: bỏ câu mà tách giọng đã gần như xóa hết; nghi ngờ và câu đủ dài thì so giọng bằng ECAPA. '
+            'Kết quả từng câu hiện ở phần Kết quả.',
+          ),
+          value: engine.leakGate,
+          onChanged: engine.busy ? null : (v) => engine.setLeakGate(v ?? true),
+        ),
         Text(
-          'Hai bộ lọc dùng cho cả tab Trò chuyện.',
+          'Các bộ lọc này dùng cho cả tab Trò chuyện.',
           style: Theme.of(context).textTheme.bodySmall,
         ),
         const SizedBox(height: 8),
@@ -620,6 +643,8 @@ class _ResultSection extends StatelessWidget {
             'Độ sạch so với bản gốc (SI-SDR)',
             '${_db(sdrBefore)} → ${_db(sdrAfter)}',
           ),
+        _UtteranceList(engine, result),
+        _AnswerBlock(engine, result),
         _Metric(
           'Tốc độ xử lý',
           realTime
@@ -630,6 +655,7 @@ class _ResultSection extends StatelessWidget {
           'Bộ lọc',
           [
             result.highPass ? 'Thông cao 80 Hz: bật' : 'Thông cao 80 Hz: tắt',
+            result.leakGate ? 'Lọc tiếng lọt: bật' : 'Lọc tiếng lọt: tắt',
             if (result.rnnoise)
               'RNNoise: bật${result.denoiseRtf == null ? '' : ', tốn ${(result.denoiseRtf! * 100).toStringAsFixed(1)}% thời gian thực'}'
             else
@@ -822,4 +848,400 @@ class _WavePainter extends CustomPainter {
   @override
   bool shouldRepaint(_WavePainter old) =>
       old.samples != samples || old.position != position || old.color != color;
+}
+
+/// Từng câu VAD chốt trong bản đã tách: giữ hay bỏ (lọc tiếng lọt), số liệu, chữ STT, nghe riêng.
+/// Chạy giống hệt chuỗi của Trò chuyện để tự kiểm tra âm thanh và chữ có đúng không.
+class _UtteranceList extends StatelessWidget {
+  const _UtteranceList(this.engine, this.result);
+
+  final VoiceEngine engine;
+  final SeparationResult result;
+
+  static String _sec(int ms) => (ms / 1000).toStringAsFixed(1);
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final list = result.utterances;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'Từng câu (VAD → lọc tiếng lọt → STT trên máy)',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+          if (list.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 6),
+              child: Text(
+                'Không có câu nào được VAD chốt (hoặc phiên cũ chưa có phân tích).',
+              ),
+            ),
+          for (final u in list)
+            Card(
+              margin: const EdgeInsets.symmetric(vertical: 4),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Text(
+                                '${_sec(u.startMs)}–${_sec(u.endMs)} s',
+                                style: theme.textTheme.labelLarge,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                u.kept ? 'GỬI STT' : 'BỎ',
+                                style: theme.textTheme.labelLarge?.copyWith(
+                                  color: u.kept ? colors.primary : colors.error,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          ),
+                          Text(
+                            [
+                              u.reason,
+                              if (u.ratioDb case final r?)
+                                'tỉ lệ ${r.toStringAsFixed(1)} dB',
+                              if (u.peakPostDb case final p?)
+                                'đỉnh ${p.toStringAsFixed(1)} dBFS',
+                              if (u.similarity case final s?)
+                                'ECAPA ${s.toStringAsFixed(2)} (${u.ecapaMs} ms)',
+                            ].join(' · '),
+                            style: theme.textTheme.bodySmall,
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            u.text.isEmpty ? '(STT không ra chữ)' : u.text,
+                            style: theme.textTheme.bodyLarge?.copyWith(
+                              decoration: u.kept
+                                  ? null
+                                  : TextDecoration.lineThrough,
+                              color: u.kept ? null : colors.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      tooltip:
+                          'Nghe riêng câu ${_sec(u.startMs)}–${_sec(u.endMs)} s',
+                      icon: Icon(
+                        engine.clipPath != null &&
+                                engine.playingFile == engine.clipPath &&
+                                engine.clipPath!.contains(
+                                  'clip_${u.from}_${u.to}.wav',
+                                )
+                            ? Icons.stop_circle_outlined
+                            : Icons.play_circle_outline,
+                      ),
+                      onPressed: engine.busy
+                          ? null
+                          : () => engine.toggleClip(u),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+Future<void> _rename(
+  BuildContext context,
+  VoiceEngine engine,
+  SavedSession s,
+) async {
+  final name = await showDialog<String>(
+    context: context,
+    builder: (_) =>
+        _RenameDialog(initial: s.name ?? '', time: _date(s.createdAt)),
+  );
+  if (name != null) await engine.renameSession(s.id, name);
+}
+
+/// Thêm hoặc sửa đáp án của một phiên đã lưu mà không cần mở phiên đó.
+Future<void> _editAnswer(
+  BuildContext context,
+  VoiceEngine engine,
+  SavedSession s,
+) async {
+  final text = await showDialog<String>(
+    context: context,
+    builder: (_) => _AnswerDialog(initial: s.answer ?? ''),
+  );
+  if (text != null) await engine.setAnswer(s.id, text);
+}
+
+/// Hộp thoại đặt tên phiên; tự giữ ô nhập để không bị hủy khi hộp thoại đang đóng.
+class _RenameDialog extends StatefulWidget {
+  const _RenameDialog({required this.initial, required this.time});
+
+  final String initial;
+
+  /// Ngày giờ của phiên: luôn giữ nguyên, chỉ nhãn phía sau là sửa được.
+  final String time;
+
+  @override
+  State<_RenameDialog> createState() => _RenameDialogState();
+}
+
+class _RenameDialogState extends State<_RenameDialog> {
+  late final _controller = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Đổi tên phiên'),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        decoration: InputDecoration(
+          labelText: 'Nhãn đánh dấu',
+          prefixText: '${widget.time} · ',
+          helperText: 'Ngày giờ luôn giữ nguyên. Để trống thì hiện tên người đăng ký như cũ.',
+          helperMaxLines: 2,
+        ),
+        onSubmitted: (v) => Navigator.pop(context, v),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Hủy'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _controller.text),
+          child: const Text('Lưu'),
+        ),
+      ],
+    );
+  }
+}
+
+/// Đáp án (chữ đúng người dùng đã nói) và so sánh với chữ STT: WER, CER, chỗ sai.
+/// Đáp án lưu cùng phiên và đi theo sang phiên tách lại, để so tiếp sau mỗi lần chỉnh.
+class _AnswerBlock extends StatelessWidget {
+  const _AnswerBlock(this.engine, this.result);
+
+  final VoiceEngine engine;
+  final SeparationResult result;
+
+  Future<void> _edit(BuildContext context) async {
+    final text = await showDialog<String>(
+      context: context,
+      builder: (_) => _AnswerDialog(initial: result.answer ?? ''),
+    );
+    if (text != null) await engine.setAnswer(result.sessionId!, text);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final answer = result.answer;
+    final kept = result.utterances
+        .where((u) => u.kept)
+        .map((u) => u.text)
+        .join(' ');
+    final all = result.utterances.map((u) => u.text).join(' ');
+    final keptScore = answer == null ? null : compareTranscript(answer, kept);
+    final allScore = answer == null || kept == all
+        ? null
+        : compareTranscript(answer, all);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Đáp án (chữ đúng bạn đã nói)',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                icon: Icon(
+                  answer == null ? Icons.add : Icons.edit_outlined,
+                  size: 18,
+                ),
+                label: Text(answer == null ? 'Thêm đáp án' : 'Sửa đáp án'),
+                onPressed: engine.busy || result.sessionId == null
+                    ? null
+                    : () => _edit(context),
+              ),
+            ],
+          ),
+          if (answer == null)
+            Text(
+              result.sessionId == null
+                  ? 'Phiên này chưa được lưu nên không thêm đáp án được.'
+                  : 'Chưa có đáp án. Thêm đáp án để so với chữ STT; khi tách lại phiên này, đáp án đi theo.',
+              style: theme.textTheme.bodySmall,
+            )
+          else ...[
+            Text(answer, style: theme.textTheme.bodyLarge),
+            if (result.utterances.isEmpty)
+              const Padding(
+                padding: EdgeInsets.only(top: 6),
+                child: Text(
+                  'Phiên này chưa có chữ STT để so. Hãy tách lại phiên để có phân tích từng câu.',
+                ),
+              ),
+            if (keptScore != null)
+              _ScoreView('Chữ gửi STT (sau lọc tiếng lọt)', keptScore),
+            if (allScore != null)
+              _ScoreView('Chữ STT của mọi câu (kể cả câu bị bỏ)', allScore),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ScoreView extends StatelessWidget {
+  const _ScoreView(this.title, this.score);
+
+  final String title;
+  final TranscriptScore score;
+
+  static String _pct(double v) => '${(v * 100).toStringAsFixed(1)}%';
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final missing = [
+      for (final t in score.tokens)
+        if (t.kind == DiffKind.deleted) t.reference!,
+    ];
+    return Card(
+      margin: const EdgeInsets.only(top: 8),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(title, style: theme.textTheme.labelLarge),
+            const SizedBox(height: 4),
+            Text(
+              'WER ${_pct(score.wer)} · CER ${_pct(score.cer)} · '
+              '${score.substitutions} từ sai, ${score.deletions} từ thiếu, ${score.insertions} từ thừa '
+              '(đáp án ${score.referenceWords} từ)',
+              style: theme.textTheme.bodySmall,
+            ),
+            const SizedBox(height: 6),
+            // Chữ STT: từ đúng để bình thường, từ sai gạch dưới màu lỗi, từ thừa gạch ngang.
+            Text.rich(
+              TextSpan(
+                children: [
+                  for (final t in score.tokens)
+                    if (t.kind != DiffKind.deleted)
+                      TextSpan(
+                        text: '${t.hypothesis} ',
+                        style: switch (t.kind) {
+                          DiffKind.substituted => TextStyle(
+                            color: colors.error,
+                            decoration: TextDecoration.underline,
+                            fontWeight: FontWeight.bold,
+                          ),
+                          DiffKind.inserted => TextStyle(
+                            color: colors.error,
+                            decoration: TextDecoration.lineThrough,
+                          ),
+                          _ => null,
+                        },
+                      ),
+                ],
+              ),
+              style: theme.textTheme.bodyLarge,
+            ),
+            if (score.tokens.any((t) => t.kind == DiffKind.substituted))
+              Text(
+                'Sai: ${[for (final t in score.tokens)
+                  if (t.kind == DiffKind.substituted) '"${t.hypothesis}" → đúng là "${t.reference}"'].join(', ')}',
+                style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
+              ),
+            if (missing.isNotEmpty)
+              Text(
+                'Thiếu: ${missing.join(', ')}',
+                style: theme.textTheme.bodySmall?.copyWith(color: colors.error),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Hộp thoại nhập đáp án; tự giữ ô nhập để không bị hủy khi hộp thoại đang đóng.
+class _AnswerDialog extends StatefulWidget {
+  const _AnswerDialog({required this.initial});
+
+  final String initial;
+
+  @override
+  State<_AnswerDialog> createState() => _AnswerDialogState();
+}
+
+class _AnswerDialogState extends State<_AnswerDialog> {
+  late final _controller = TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Đáp án của phiên'),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        minLines: 3,
+        maxLines: 8,
+        decoration: const InputDecoration(
+          labelText: 'Chữ đúng bạn đã nói',
+          helperText: 'So với chữ STT, không phân biệt hoa thường và dấu câu. Để trống thì xóa đáp án.',
+          helperMaxLines: 2,
+          border: OutlineInputBorder(),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Hủy'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(context, _controller.text),
+          child: const Text('Lưu'),
+        ),
+      ],
+    );
+  }
 }

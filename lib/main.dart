@@ -19,6 +19,7 @@ class VoiceApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      debugShowCheckedModeBanner: false,
       title: 'Tách giọng',
       theme: _theme(Brightness.light),
       darkTheme: _theme(Brightness.dark),
