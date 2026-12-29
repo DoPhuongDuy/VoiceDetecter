@@ -27,6 +27,7 @@ class EnrollDraft(
         "basedOn" to basedOn,
         "rawQuality" to rawQuality.toMap(),
         "rawEvalMs" to rawEvalMs,
+        "verdict" to verdictFor(rawQuality, result.quality, result.advice, !result.canSave).toMap(),
         "debug" to debug.toMap(),
     ) + result.toMap()
 }

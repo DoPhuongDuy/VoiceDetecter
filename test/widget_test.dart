@@ -21,6 +21,7 @@ void main() {
       return switch (call.method) {
         'isEnrolled' => enrolled,
         'requestMicrophone' => microphone,
+        'appSettings' => {'developer': true},
         _ => null,
       };
     });
@@ -49,6 +50,47 @@ void main() {
     await start(tester);
     final button = find.widgetWithText(FilledButton, 'Đăng ký giọng trước đã');
     expect(tester.widget<FilledButton>(button).onPressed, isNull);
+  });
+
+  testWidgets('bốn tab ở thanh dưới, mở Lưu trữ thì mới đọc danh sách tệp', (tester) async {
+    await start(tester);
+    expect(calls.map((c) => c.method), isNot(contains('audioFiles')));
+    await tester.tap(find.text('Lưu trữ'));
+    await tester.pumpAndSettle();
+    expect(find.text('Tệp âm thanh đã lưu'), findsOneWidget);
+    expect(calls.map((c) => c.method), contains('audioFiles'));
+    await tester.tap(find.text('Học tập'));
+    await tester.pumpAndSettle();
+    expect(find.text('Kho học tập'), findsOneWidget);
+  });
+
+  testWidgets('nút Cài đặt có ở cả bốn tab, mở cùng một trang', (tester) async {
+    await start(tester);
+    for (final tab in ['Tách giọng', 'Trò chuyện', 'Lưu trữ', 'Học tập']) {
+      await tester.tap(find.text(tab).last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Cài đặt'));
+      await tester.pumpAndSettle();
+      expect(find.text('Lọc thông cao 80 Hz'), findsOneWidget);
+      expect(find.text('Tốc độ đọc'), findsOneWidget);
+      expect(find.text('Chưa có cài đặt.'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+    }
+  });
+
+  testWidgets('tắt chế độ nhà phát triển thì ẩn phiên test, bật lại thì hiện', (tester) async {
+    await start(tester);
+    expect(find.text('Phiên test đã lưu'), findsOneWidget);
+    for (final shown in [false, true]) {
+      await tester.tap(find.byTooltip('Cài đặt'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Dành cho nhà phát triển'));
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Phiên test đã lưu'), shown ? findsOneWidget : findsNothing);
+    }
   });
 
   testWidgets('từ chối quyền micro thì báo lỗi và không thu', (tester) async {

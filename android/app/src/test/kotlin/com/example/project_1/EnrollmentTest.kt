@@ -163,9 +163,57 @@ class EnrollProcessorTest {
     @Test
     fun cauHinhDocLaiDungVaThieuKhoaThiDungMacDinh() {
         for (c in EnrollConfig.all()) assertEquals(c, EnrollConfig.fromMap(c.toMap()))
-        assertEquals(EnrollConfig(), EnrollConfig.fromMap(null))
+        assertEquals("mẫu cũ không ghi cấu hình", EnrollConfig(), EnrollConfig.fromMap(null))
+        val fresh = AppDefaults.ENROLL_CONFIG
+        assertEquals("chưa lưu thì theo mặc định khi cài mới", fresh, EnrollConfig.fromMap(mapOf("recordSeconds" to 20), fresh))
+        val off = EnrollConfig(false, false, false, false)
+        assertEquals("đã lưu thì theo cái đã lưu", off, EnrollConfig.fromMap(off.toMap(), fresh))
         assertEquals(EnrollConfig(highPass = true), EnrollConfig.fromMap(mapOf("highPass" to true)))
     }
+}
+
+class VerdictTest {
+    private fun q(speech: Double = 9.0, snr: Double? = 30.0, clip: Double = 0.0, wind: Double = 0.0, same: Double? = 0.9) = QualityReport(
+        seconds = 12.0, speechSeconds = speech, rmsDb = -20.0, speechRmsDb = -18.0, peakDb = -3.0, clippingPercent = clip, windPercent = wind,
+        snrDb = snr, snrNote = if (snr == null) "không đủ khoảng lặng" else null, consistency = same, consistencyMin = same,
+        consistencyChunks = 3, consistencyNote = if (same == null) "cần ít nhất 6 giây lời" else null,
+    )
+    private fun verdict(raw: QualityReport, processed: QualityReport = raw, blocked: Boolean = false) =
+        verdictFor(raw, processed, adviceFor(raw, processed, null), blocked)
+
+    @Test
+    fun banThuSachThiTot() {
+        val v = verdict(q())
+        assertEquals(Level.GOOD, v.level)
+        assertTrue(v.notes.all { it.level == Level.GOOD })
+    }
+
+    @Test
+    fun onOBanGocThiVanKemDuSauXuLySach() {
+        val v = verdict(q(snr = 0.6, wind = 21.0, same = 0.56), q(snr = 57.0, wind = 0.0, same = 0.57))
+        assertEquals(Level.BAD, v.level)
+        assertTrue(v.notes.any { "vẫn chấm theo bản gốc" in it.text })
+        assertTrue(v.notes.any { it.level == Level.GOOD && "lọc gần hết" in it.text })
+    }
+
+    @Test
+    fun canhBaoThiDungDuocNhungChuaTot() {
+        assertEquals(Level.WARN, verdict(q(snr = 15.0)).level)
+        assertEquals(Level.WARN, verdict(q(same = 0.9), q(same = 0.8)).level)
+        assertEquals(Level.WARN, verdict(q(speech = 9.0), q(speech = 6.1)).level)
+    }
+
+    @Test
+    fun thieuDuLieuThiKhongKetLuanTot() {
+        for (x in listOf(q(snr = null), q(same = null))) {
+            val v = verdict(x)
+            assertEquals(Level.WARN, v.level)
+            assertTrue(v.notes.any { it.level == Level.UNKNOWN })
+        }
+    }
+
+    @Test
+    fun khongLuuDuocThiChuaDungDuoc() = assertEquals("Mẫu chưa dùng được", verdict(q(speech = 2.0), blocked = true).title)
 }
 
 class EnrollQualityTest {

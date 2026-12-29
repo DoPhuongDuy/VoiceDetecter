@@ -140,7 +140,6 @@ class VoiceEngine extends ChangeNotifier {
     unawaited(_loadEnrollment());
   }
 
-  static const enrollSeconds = 12;
   static const maxTakeSeconds = 60;
   static const _channel = MethodChannel('voice_extractor');
 
@@ -148,6 +147,7 @@ class VoiceEngine extends ChangeNotifier {
   Timer? _ticker;
 
   EngineState state = EngineState.idle;
+  // Giá trị tạm; mặc định thật đọc từ AppDefaults.kt lúc khởi động.
   SeparatorModel model = SeparatorModel.int8;
   bool enrolled = false;
   double level = 0;
@@ -185,6 +185,15 @@ class VoiceEngine extends ChangeNotifier {
   /// Lọc tiếng người khác lọt qua tách giọng (dùng cho cả Trò chuyện).
   bool leakGate = true;
 
+  /// Cài đặt đang dùng cho phần thử tách giọng (chỉ liệt kê cái đang bật).
+  List<String> get activeFeatures => [
+    'Tách giọng ${model.name}',
+    if (highPass) 'Lọc thông cao 80 Hz',
+    if (rnnoise) 'RNNoise',
+    if (leakGate) 'Lọc tiếng lọt',
+    if (listenLive) 'Nghe trực tiếp',
+  ];
+
   /// Tệp tạm của câu đang nghe riêng (để hiện nút dừng đúng câu).
   String? clipPath;
 
@@ -200,6 +209,11 @@ class VoiceEngine extends ChangeNotifier {
     enrolled = await _channel.invokeMethod<bool>('isEnrolled') ?? false;
     _applyProfiles(await _channel.invokeMapMethod<String, Object?>('profiles'));
     testDataDir = await _channel.invokeMethod<String>('testDataDir');
+    final app = await _channel.invokeMapMethod<String, Object?>('appSettings');
+    if (app?['defaults'] case final Map<Object?, Object?> d) {
+      model = SeparatorModel.values.byName(d['separatorModel']! as String);
+      listenLive = d['listenLive']! as bool;
+    }
     final filters = await _channel.invokeMapMethod<String, Object?>('filters');
     highPass = filters?['highPass'] as bool? ?? false;
     rnnoise = filters?['rnnoise'] as bool? ?? false;
@@ -279,17 +293,14 @@ class VoiceEngine extends ChangeNotifier {
     _ticker?.cancel();
     _ticker = null;
     elapsed = 0;
-    final limit = switch (state) {
-      EngineState.enrolling => enrollSeconds,
-      EngineState.recording => maxTakeSeconds,
-      _ => null,
-    };
-    if (limit == null) return;
+    // Chỉ đếm giây; đăng ký tự dừng ở phía Kotlin khi đủ thời gian ghi âm.
+    if (state != EngineState.enrolling && state != EngineState.recording) {
+      return;
+    }
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       elapsed++;
       notifyListeners();
-      // Đăng ký tự dừng ở phía Kotlin khi đủ số mẫu âm thanh.
-      if (elapsed >= limit && state == EngineState.recording) {
+      if (elapsed >= maxTakeSeconds && state == EngineState.recording) {
         unawaited(finishTake());
       }
     });

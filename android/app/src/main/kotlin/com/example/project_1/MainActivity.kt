@@ -56,7 +56,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun handle(voice: VoiceEngine, call: MethodCall, result: MethodChannel.Result) {
-        fun model() = call.argument<String>("model") ?: "int8"
+        fun model() = call.argument<String>("model") ?: AppDefaults.SEPARATOR_MODEL
         fun listen() = call.argument<Boolean>("listen") ?: false
         when (call.method) {
             "isEnrolled" -> return result.success(voice.isEnrolled)
@@ -68,9 +68,9 @@ class MainActivity : FlutterActivity() {
             "setSpeechRate" -> voice.setSpeechRate((call.argument<Double>("value") ?: 1.0).toFloat())
             "startConversation" -> voice.startConversation(
                 model(),
-                call.argument<Int>("silenceMs") ?: 700,
+                call.argument<Int>("silenceMs") ?: AppDefaults.SILENCE_MS,
                 call.argument<Boolean>("selfTest") ?: false,
-                call.argument<Boolean>("sendAudio") ?: false,
+                call.argument<Boolean>("sendAudio") ?: AppDefaults.SEND_AUDIO,
                 call.argument<String>("script"),
             )
             "stopConversation" -> voice.stopConversation()
@@ -81,7 +81,10 @@ class MainActivity : FlutterActivity() {
             "startEnroll" -> voice.startEnroll(call.argument<String>("name"), EnrollConfig.fromMap(call.argument<Map<*, *>>("config")))
             "cancelEnroll" -> voice.cancelEnroll()
             "closeEnroll" -> voice.closeEnroll()
-            "enrollConfig" -> return result.success(voice.enrollConfig().toMap())
+            "appSettings" -> return result.success(voice.appSettings())
+            "setEnrollSeconds" -> voice.setEnrollRecordSeconds(call.argument<Int>("seconds") ?: AppDefaults.ENROLL_RECORD_SECONDS)
+            "setDeveloper" -> voice.setDeveloper(call.argument<Boolean>("on") ?: true)
+            "setEnrollConfig" -> voice.saveEnrollConfig(EnrollConfig.fromMap(call.argument<Map<*, *>>("config")))
             "openEnrollment" -> voice.openEnrollment(call.argument<String>("id")!!)
             "reprocessEnroll" -> voice.reprocessEnroll(EnrollConfig.fromMap(call.argument<Map<*, *>>("config")))
             "debugEnroll" -> voice.debugEnroll()
@@ -111,7 +114,7 @@ class MainActivity : FlutterActivity() {
             "learningSetStatus" -> voice.learningSetStatus(id(call), call.argument<Boolean>("learned") ?: false)
             "learningUpdateSentence" -> voice.learningUpdateSentence(id(call), call.argument<String>("text")!!, call.argument<String>("translation") ?: "")
             "learningDeleteSentence" -> voice.learningDeleteSentence(id(call))
-            "learningSetSettings" -> voice.learningSetSettings(call.argument<Int>("wordsPerReply") ?: 2, call.argument<Int>("usesToLearn") ?: 3)
+            "learningSetSettings" -> voice.learningSetSettings(call.argument<Int>("wordsPerReply") ?: AppDefaults.WORDS_PER_REPLY, call.argument<Int>("usesToLearn") ?: AppDefaults.USES_TO_LEARN)
             "leakGate" -> return result.success(voice.leakGateEnabled())
             "setLeakGate" -> voice.setLeakGate(call.argument<Boolean>("on") ?: true)
             "playClip" -> return result.success(voice.playClip(call.argument<Int>("from") ?: 0, call.argument<Int>("to") ?: 0))

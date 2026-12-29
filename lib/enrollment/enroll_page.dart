@@ -3,16 +3,29 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../separation/voice_engine.dart';
+import '../settings/app_settings.dart';
+import '../settings/settings_page.dart';
 import '../storage/test_data.dart';
 import 'enroll.dart';
 import 'enroll_debug.dart';
+import 'enroll_note.dart';
+import 'enroll_verdict.dart';
 
-/// Màn hình đăng ký mẫu giọng: thu, xem chất lượng, thử cấu hình, rồi mới lưu khi xác nhận.
+/// Màn hình đăng ký mẫu giọng: thu, xem kết quả, rồi mới lưu khi xác nhận.
+/// Kết quả có hai trang, đổi theo chế độ nhà phát triển: nhận xét, hoặc chi tiết số đo và Debug.
 /// [from] khác null: mở bản ghi gốc của mẫu đó để thử cấu hình khác và lưu thành mẫu mới.
 class EnrollPage extends StatefulWidget {
-  const EnrollPage({required this.engine, this.from, super.key});
+  const EnrollPage({
+    required this.engine,
+    required this.settings,
+    required this.onOpenSettings,
+    this.from,
+    super.key,
+  });
 
   final VoiceEngine engine;
+  final AppSettings settings;
+  final VoidCallback onOpenSettings;
   final VoiceProfile? from;
 
   @override
@@ -20,7 +33,7 @@ class EnrollPage extends StatefulWidget {
 }
 
 class _EnrollPageState extends State<EnrollPage> {
-  final _controller = EnrollController();
+  late final _controller = EnrollController(widget.settings);
   late final _name = TextEditingController(
     text: (widget.from ?? widget.engine.selectedProfile)?.name ?? 'Tôi',
   );
@@ -74,9 +87,10 @@ class _EnrollPageState extends State<EnrollPage> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([_controller, _engine]),
+      listenable: Listenable.merge([_controller, _engine, widget.settings]),
       builder: (context, _) {
         final draft = _controller.draft;
+        final developer = widget.settings.developer;
         final state = _engine.state;
         final live =
             state == EngineState.countdown || state == EngineState.enrolling;
@@ -93,6 +107,10 @@ class _EnrollPageState extends State<EnrollPage> {
                     ? 'Đăng ký mẫu giọng'
                     : 'Xử lý lại ${widget.from!.title}',
               ),
+              // Đang đếm ngược hoặc thu thì không cho rời màn hình qua Cài đặt.
+              actions: [
+                if (!live) SettingsButton(onPressed: widget.onOpenSettings),
+              ],
             ),
             body: SafeArea(
               child: SingleChildScrollView(
@@ -101,9 +119,13 @@ class _EnrollPageState extends State<EnrollPage> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     if (_controller.error case final message?)
-                      _Note(message, QualityLevel.bad),
+                      EnrollNote(message, QualityLevel.bad),
                     if (live)
-                      _Live(_controller, _engine)
+                      _Live(
+                        _controller,
+                        _engine,
+                        seconds: widget.settings.recordSeconds,
+                      )
                     else ...[
                       if (draft == null && widget.from == null) ..._intro(),
                       if (state == EngineState.processing)
@@ -111,9 +133,22 @@ class _EnrollPageState extends State<EnrollPage> {
                           padding: EdgeInsets.symmetric(vertical: 16),
                           child: LinearProgressIndicator(),
                         ),
-                      _ConfigSection(_controller, busy: _engine.busy),
-                      if (draft != null)
-                        ..._review(draft)
+                      if (developer)
+                        Text(
+                          'Xử lý mẫu: ${_controller.config.label}',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      if (draft != null && developer)
+                        ..._details(draft)
+                      else if (draft != null)
+                        EnrollVerdictView(
+                          controller: _controller,
+                          draft: draft,
+                          busy: _engine.busy,
+                          retry: widget.from == null
+                              ? _startButton('Thu lại')
+                              : null,
+                        )
                       else if (widget.from == null)
                         _startButton('Bắt đầu thu âm'),
                     ],
@@ -133,10 +168,10 @@ class _EnrollPageState extends State<EnrollPage> {
       decoration: const InputDecoration(labelText: 'Giọng của ai?'),
     ),
     const SizedBox(height: 12),
-    const Text(
+    Text(
       'Chỉ một người nói, ở chỗ yên tĩnh, điện thoại cách miệng khoảng một gang tay. '
       'Sau khi bấm bắt đầu, bạn có 3 giây chuẩn bị rồi nói liên tục '
-      '${VoiceEngine.enrollSeconds} giây.',
+      '${widget.settings.recordSeconds} giây.',
     ),
     const SizedBox(height: 16),
   ];
@@ -155,7 +190,8 @@ class _EnrollPageState extends State<EnrollPage> {
     ),
   );
 
-  List<Widget> _review(EnrollDraft draft) {
+  /// Trang chi tiết của chế độ nhà phát triển.
+  List<Widget> _details(EnrollDraft draft) {
     final busy = _engine.busy;
     final changed = _controller.configChanged;
     return [
@@ -170,10 +206,10 @@ class _EnrollPageState extends State<EnrollPage> {
         ),
       const Divider(height: 32),
       if (draft.blockReason case final reason?)
-        _Note('Chưa lưu được: $reason', QualityLevel.bad),
-      for (final a in draft.advice) _Note(a.text, a.level),
+        EnrollNote('Chưa lưu được: $reason', QualityLevel.bad),
+      for (final a in draft.advice) EnrollNote(a.text, a.level),
       if (draft.canSave && draft.advice.isEmpty)
-        const _Note(
+        const EnrollNote(
           'Bản thu đạt mọi mức kiểm tra đang dùng.',
           QualityLevel.good,
         ),
@@ -208,10 +244,8 @@ class _EnrollPageState extends State<EnrollPage> {
         ],
       ),
       _Timing(draft, _controller.metrics),
-      if (showEnrollDebug) ...[
-        const Divider(height: 32),
-        EnrollDebugSection(controller: _controller, draft: draft, busy: busy),
-      ],
+      const Divider(height: 32),
+      EnrollDebugSection(controller: _controller, draft: draft, busy: busy),
       const Divider(height: 32),
       FilledButton.icon(
         icon: const Icon(Icons.save_outlined),
@@ -221,7 +255,9 @@ class _EnrollPageState extends State<EnrollPage> {
       if (changed)
         const Padding(
           padding: EdgeInsets.only(top: 6),
-          child: Text('Cấu hình đã đổi. Hãy chạy lại trước khi lưu.'),
+          child: Text(
+            'Cấu hình trong Cài đặt khác với kết quả này. Hãy chạy lại trước khi lưu.',
+          ),
         ),
       if (widget.from == null) _startButton('Thu lại'),
     ];
@@ -230,16 +266,19 @@ class _EnrollPageState extends State<EnrollPage> {
 
 /// Đếm ngược và lúc đang thu.
 class _Live extends StatelessWidget {
-  const _Live(this.controller, this.engine);
+  const _Live(this.controller, this.engine, {required this.seconds});
 
   final EnrollController controller;
   final VoiceEngine engine;
+
+  /// Thời gian ghi âm của lần này.
+  final int seconds;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final counting = engine.state == EngineState.countdown;
-    final left = math.max(0, VoiceEngine.enrollSeconds - engine.elapsed);
+    final left = math.max(0, seconds - engine.elapsed);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -275,113 +314,6 @@ class _Live extends StatelessWidget {
   }
 }
 
-class _ConfigSection extends StatelessWidget {
-  const _ConfigSection(this.controller, {required this.busy});
-
-  final EnrollController controller;
-  final bool busy;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final c = controller.config;
-    Widget box(
-      String title,
-      String subtitle,
-      bool value,
-      EnrollConfig Function(bool) next,
-    ) => CheckboxListTile(
-      contentPadding: EdgeInsets.zero,
-      dense: true,
-      controlAffinity: ListTileControlAffinity.leading,
-      title: Text(title),
-      subtitle: Text(subtitle),
-      value: value,
-      onChanged: busy ? null : (v) => controller.setConfig(next(v ?? false)),
-    );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Text('Xử lý trước khi tạo mẫu', style: theme.textTheme.titleMedium),
-        Text(
-          'Chạy lần lượt từ trên xuống. Chỉ dùng cho đăng ký, không đổi các tab khác.',
-          style: theme.textTheme.bodySmall,
-        ),
-        box(
-          '1. Thông cao 80 Hz',
-          'Bớt tiếng gió và tiếng ù trầm',
-          c.highPass,
-          (v) => c.copyWith(highPass: v),
-        ),
-        box(
-          '2. RNNoise',
-          'Giảm tiếng ồn nền',
-          c.rnnoise,
-          (v) => c.copyWith(rnnoise: v),
-        ),
-        box(
-          '3. Silero VAD',
-          'Cắt đoạn không có lời',
-          c.vad,
-          (v) => c.copyWith(vad: v),
-        ),
-        box(
-          '4. RMS Gate',
-          'Cắt đoạn quá nhỏ (cách đăng ký trước đây)',
-          c.rmsGate,
-          (v) => c.copyWith(rmsGate: v),
-        ),
-        if (!c.anyOn)
-          Text(
-            'Tắt hết: dùng nguyên bản thu gốc.',
-            style: theme.textTheme.bodySmall,
-          ),
-      ],
-    );
-  }
-}
-
-Color _levelColor(BuildContext context, QualityLevel level) {
-  final colors = Theme.of(context).colorScheme;
-  final dark = Theme.of(context).brightness == Brightness.dark;
-  return switch (level) {
-    QualityLevel.good =>
-      dark ? const Color(0xFF81C784) : const Color(0xFF2E7D32),
-    QualityLevel.warn =>
-      dark ? const Color(0xFFFFB74D) : const Color(0xFF9A5B00),
-    QualityLevel.bad => colors.error,
-    QualityLevel.unknown => colors.onSurfaceVariant,
-  };
-}
-
-class _Note extends StatelessWidget {
-  const _Note(this.text, this.level);
-
-  final String text;
-  final QualityLevel level;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 10),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Icon(
-          switch (level) {
-            QualityLevel.good => Icons.check_circle_outline,
-            QualityLevel.bad => Icons.error_outline,
-            _ => Icons.warning_amber,
-          },
-          size: 20,
-          color: _levelColor(context, level),
-        ),
-        const SizedBox(width: 8),
-        Expanded(child: Text(text)),
-      ],
-    ),
-  );
-}
-
 /// Bảng số đo: bản gốc bên trái, bản sau xử lý bên phải.
 class _QualityTable extends StatelessWidget {
   const _QualityTable(this.draft);
@@ -412,7 +344,7 @@ class _QualityTable extends StatelessWidget {
               value(q),
               style: level == null
                   ? null
-                  : TextStyle(color: _levelColor(context, level(q))),
+                  : TextStyle(color: levelColor(context, level(q))),
             ),
           ),
       ],
@@ -446,7 +378,7 @@ class _QualityTable extends StatelessWidget {
             ),
             row('Thời lượng', (q) => _f(q.seconds, ' s')),
             row(
-              'Lời nói (VAD)',
+              'Lời nói',
               (q) =>
                   '${_f(q.speechSeconds, ' s')} (${(q.speechRatio * 100).toStringAsFixed(0)}%)',
               (q) => q.speechLevel,

@@ -1,6 +1,7 @@
 package com.example.project_1.learning
 
 import android.util.Log
+import com.example.project_1.AppDefaults
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -66,8 +67,8 @@ class LearningStore(private val file: File, private val onChanged: () -> Unit = 
         try {
             val json = JSONObject(file.readText())
             json.optJSONObject("settings")?.let {
-                b.settings.wordsPerReply = it.optInt("wordsPerReply", 2)
-                b.settings.usesToLearn = it.optInt("usesToLearn", 3)
+                b.settings.wordsPerReply = it.optInt("wordsPerReply", AppDefaults.WORDS_PER_REPLY)
+                b.settings.usesToLearn = it.optInt("usesToLearn", AppDefaults.USES_TO_LEARN)
             }
             val words = json.optJSONArray("words") ?: JSONArray()
             for (i in 0 until words.length()) {

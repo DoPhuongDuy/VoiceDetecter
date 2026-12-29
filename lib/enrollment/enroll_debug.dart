@@ -4,9 +4,6 @@ import '../storage/score_view.dart';
 import '../storage/transcript_compare.dart';
 import 'enroll.dart';
 
-/// Đổi thành false để ẩn hẳn phần Debug khỏi màn hình đăng ký.
-const showEnrollDebug = true;
-
 /// Debug: VAD + STT trên bản gốc và bản sau xử lý. Chỉ chạy khi bấm nút, không ảnh hưởng chất lượng hay việc lưu.
 class EnrollDebugSection extends StatelessWidget {
   const EnrollDebugSection({
@@ -121,7 +118,7 @@ class EnrollDebugSection extends StatelessWidget {
               Expanded(
                 child: Text(
                   draft.answerConfirmed
-                      ? 'Đáp án (bạn đã xác nhận)'
+                      ? 'Đáp án bạn đã xác nhận'
                       : 'Đáp án tự động từ chữ STT gốc, chưa xác nhận',
                   style: theme.textTheme.labelLarge,
                 ),

@@ -60,7 +60,8 @@ class ConversationController extends ChangeNotifier {
 
   bool enrolled = false;
   String? keyHint;
-  String model = 'gemini-flash-latest';
+  // Giá trị tạm; model thật (và mặc định khi cài mới) lấy từ Kotlin, xem AppDefaults.kt.
+  String model = '';
   List<String> models = const [];
   bool saving = false;
 
@@ -72,16 +73,16 @@ class ConversationController extends ChangeNotifier {
   /// Đã nhường micro cho ứng dụng khác; sẽ tự lấy lại khi micro rảnh.
   bool micYielded = false;
   double voice = 0;
-  int silenceMs = 700;
+  int silenceMs = 700; // tạm, đọc từ AppDefaults.kt lúc khởi động
 
   /// Lọc tiếng người khác lọt qua tách giọng, theo từng câu (mặc định bật).
   bool leakGate = true;
 
-  /// Bộ lọc âm thanh đang bật (chỉnh ở tab Tách giọng).
+  /// Bộ lọc âm thanh đang bật (chỉnh trong Cài đặt).
   bool highPass = false;
   bool rnnoise = false;
 
-  /// Đọc lại các cài đặt chỉnh ở tab Tách giọng (bộ lọc, lọc tiếng lọt) để hiện dòng "Đang dùng".
+  /// Đọc lại các cài đặt chỉnh trong Cài đặt (bộ lọc, lọc tiếng lọt) để hiện dòng "Đang dùng".
   Future<void> refreshSettings() async {
     final filters = await _channel.invokeMapMethod<String, Object?>('filters');
     highPass = filters?['highPass'] as bool? ?? false;
@@ -142,6 +143,13 @@ class ConversationController extends ChangeNotifier {
     try {
       enrolled = await _channel.invokeMethod<bool>('isEnrolled') ?? false;
       leakGate = await _channel.invokeMethod<bool>('leakGate') ?? true;
+      final app = await _channel.invokeMapMethod<String, Object?>(
+        'appSettings',
+      );
+      if (app?['defaults'] case final Map<Object?, Object?> d) {
+        silenceMs = (d['silenceMs']! as num).toInt();
+        sendAudio = d['sendAudio']! as bool;
+      }
       _applyStatus(
         await _channel.invokeMapMethod<String, Object?>('geminiStatus'),
       );
