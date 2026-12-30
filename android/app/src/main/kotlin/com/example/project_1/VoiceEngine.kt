@@ -262,6 +262,27 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         enrollWork { enroller.record(name, samples.join(), config) }
     }
 
+    /**
+     * Đăng ký từ một file âm thanh người dùng chọn: đọc tối đa số giây ghi âm lớn nhất, đổi về 16 kHz một kênh,
+     * rồi xử lý và chấm như bản vừa thu. Bản gốc lưu cùng mẫu là bản đã đổi định dạng; file gốc không bị sửa.
+     */
+    fun enrollFromFile(name: String?, uri: android.net.Uri, config: EnrollConfig) {
+        check(state == State.IDLE) { "Đang bận" }
+        player.stop()
+        filePlayer.stop()
+        enrollName = name?.trim()?.takeIf { it.isNotEmpty() } ?: "Tôi"
+        saveEnrollConfig(config)
+        enrollWork {
+            enrollMemo.clear()
+            val file = AudioFileDecoder.decode(context, uri, AppDefaults.ENROLL_RECORD_MAX_SECONDS)
+            Log.i(TAG, "Đăng ký từ file: ${file.sourceRate} Hz, ${file.channels} kênh, %.1f s, cắt bớt=${file.truncated}".format(file.seconds))
+            if (file.truncated) {
+                emit(mapOf("type" to "enrollNotice", "message" to "Tệp dài hơn ${AppDefaults.ENROLL_RECORD_MAX_SECONDS} giây nên chỉ dùng ${AppDefaults.ENROLL_RECORD_MAX_SECONDS} giây đầu."))
+            }
+            enroller.record(enrollName, file.samples, config)
+        }
+    }
+
     /** Mở WAV gốc của một mẫu đã lưu để chấm lại hoặc thử cấu hình khác; mẫu đó không bị sửa. */
     fun openEnrollment(id: String) {
         check(state == State.IDLE) { "Đang bận" }
@@ -541,6 +562,31 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         }
     }
 
+    /** Chạy thử tách giọng trên một file âm thanh chọn từ máy (chế độ nhà phát triển), lưu thành phiên như khi thu. */
+    fun runFile(uri: android.net.Uri, model: String) {
+        check(state == State.IDLE) { "Đang bận" }
+        player.stop()
+        val profile = selectedProfile("Chạy thử từ file")
+        val name = AudioFileDecoder.displayName(context, uri)
+        setState(State.PROCESSING)
+        submit {
+            val file = AudioFileDecoder.decode(context, uri, AppDefaults.FILE_TEST_MAX_SECONDS)
+            Log.i(TAG, "Chạy thử từ file $name: ${file.sourceRate} Hz, ${file.channels} kênh, %.1f s, cắt bớt=${file.truncated}".format(file.seconds))
+            check(file.samples.size >= SAMPLE_RATE) { "Tệp quá ngắn, cần ít nhất 1 giây âm thanh" }
+            if (file.truncated) {
+                emit(mapOf("type" to "separationWarning", "message" to "Tệp dài hơn ${AppDefaults.FILE_TEST_MAX_SECONDS} giây nên chỉ chạy ${AppDefaults.FILE_TEST_MAX_SECONDS} giây đầu."))
+            }
+            val raw = file.samples
+            val blocks = LinkedBlockingQueue<FloatArray>()
+            for (start in raw.indices step DEMO_BLOCK) blocks.put(raw.copyOfRange(start, minOf(start + DEMO_BLOCK, raw.size)))
+            blocks.put(END)
+            separate(
+                blocks, AtomicLong(raw.size.toLong()), null, profile, model,
+                reference = null, source = "file", realtime = false, fileName = name,
+            )
+        }
+    }
+
     private fun separate(
         blocks: LinkedBlockingQueue<FloatArray>,
         captured: AtomicLong,
@@ -553,6 +599,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         answer: String? = null,
         realtime: Boolean = true,
         extraCandidates: List<VoiceProfile> = emptyList(),
+        fileName: String? = null,
     ) {
         VoiceProfile.validate(profile.embedding, "Mẫu ${profile.name}")
         Log.i(TAG, "Tách âm [$source] model=$model, mẫu ${profile.id} (${profile.name}/${profile.label}) ${profile.fingerprint}")
@@ -669,6 +716,9 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             "leakGate" to gateOn,
             "utterances" to (utterances ?: emptyList()),
             "utterancesSkipped" to (utterances == null),
+        ) + listOfNotNull(
+            // Chạy từ file: đặt sẵn tên phiên là tên file (đổi được như các phiên khác). Không có thì không ghi khóa.
+            fileName?.let { "name" to it },
         )
         val sessionId = try {
             val meta = org.json.JSONObject(result.filterValues { it !is Double || it.isFinite() })

@@ -37,6 +37,9 @@ object AppDefaults {
     const val ENROLL_RECORD_MIN_SECONDS = 6
     const val ENROLL_RECORD_MAX_SECONDS = 30
 
+    /** Chạy thử tách giọng từ file (chế độ nhà phát triển): chỉ lấy chừng này giây đầu, bằng giới hạn khi thu. */
+    const val FILE_TEST_MAX_SECONDS = 60
+
     // ---- Trò chuyện ----
     const val GEMINI_MODEL = "gemini-3.5-flash-lite"
     const val SPEECH_RATE = 1f

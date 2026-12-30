@@ -8,7 +8,12 @@ import '../enrollment/enroll.dart';
 /// Bản release gọn: chỉ ARM64, chỉ model INT8, không có âm thanh mẫu (demo).
 /// Ẩn lựa chọn FP32 và mọi nút cần âm thanh mẫu. Debug và profile vẫn hiện đủ.
 /// Phía Kotlin dùng BuildConfig.RELEASE_LITE, đặt trong android/app/build.gradle.kts.
-const bool releaseLite = kReleaseMode;
+/// Build với --dart-define=RELEASE_FULL=true thì release đầy đủ như debug (vẫn chỉ ARM64).
+const bool releaseLite =
+    kReleaseMode && !bool.fromEnvironment('RELEASE_FULL');
+
+const String appTitle =
+    releaseLite && bool.fromEnvironment('TALK_AI') ? 'Talk AI' : 'Tách giọng';
 
 /// Cài đặt dùng chung nhiều màn hình, lưu trên máy (phía Kotlin).
 class AppSettings extends ChangeNotifier {

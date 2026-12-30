@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'home_page.dart';
-import 'settings/app_settings.dart' show releaseLite;
+import 'settings/app_settings.dart' show appTitle;
 
 void main() {
   runApp(const VoiceApp());
@@ -20,7 +20,7 @@ class VoiceApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: releaseLite ? 'Talk AI' : 'Tách giọng',
+      title: appTitle,
       theme: _theme(Brightness.light),
       darkTheme: _theme(Brightness.dark),
       home: const HomePage(),

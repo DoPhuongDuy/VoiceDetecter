@@ -20,6 +20,7 @@ class MainActivity : FlutterActivity() {
     private val main = Handler(Looper.getMainLooper())
     private var engine: VoiceEngine? = null
     private var permissionResult: MethodChannel.Result? = null
+    private var pickResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -42,6 +43,8 @@ class MainActivity : FlutterActivity() {
         MethodChannel(messenger, "voice_extractor").setMethodCallHandler { call, result ->
             if (call.method == "requestMicrophone") {
                 request(Manifest.permission.RECORD_AUDIO, MICROPHONE_REQUEST, result)
+            } else if (call.method == "pickAudio") {
+                pickAudio(result)
             } else if (call.method == "requestNotifications") {
                 if (android.os.Build.VERSION.SDK_INT < 33) result.success(true)
                 else request(Manifest.permission.POST_NOTIFICATIONS, NOTIFICATION_REQUEST, result)
@@ -135,6 +138,12 @@ class MainActivity : FlutterActivity() {
             "watchStats" -> voice.watchStats(call.argument<Boolean>("on") ?: false)
             "testDataDir" -> return result.success(voice.testDataDir.absolutePath)
             "finishEnroll" -> voice.finishEnroll()
+            "enrollFromFile" -> voice.enrollFromFile(
+                call.argument<String>("name"),
+                android.net.Uri.parse(call.argument<String>("uri")!!),
+                EnrollConfig.fromMap(call.argument<Map<*, *>>("config")),
+            )
+            "runFile" -> voice.runFile(android.net.Uri.parse(call.argument<String>("uri")!!), model())
             "forgetVoice" -> voice.forgetVoice()
             "startTake" -> voice.startTake(model(), listen())
             "finishTake" -> voice.finishTake()
@@ -183,6 +192,35 @@ class MainActivity : FlutterActivity() {
         requestPermissions(arrayOf(permission), code)
     }
 
+    /** Mở trình chọn file của Android (không cần quyền đọc bộ nhớ). Trả về {uri, name} hoặc null nếu hủy. */
+    private fun pickAudio(result: MethodChannel.Result) {
+        pickResult?.success(null)
+        pickResult = result
+        val intent = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+            .setType("audio/*")
+        try {
+            startActivityForResult(intent, PICK_AUDIO_REQUEST)
+        } catch (e: Exception) {
+            pickResult = null
+            result.error("pick", "Máy không có trình chọn file", null)
+        }
+    }
+
+    @Deprecated("Dùng cho trình chọn file của Android; FlutterActivity không có Activity Result API")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PICK_AUDIO_REQUEST) return
+        val result = pickResult ?: return
+        pickResult = null
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) {
+            result.success(null)
+            return
+        }
+        result.success(mapOf("uri" to uri.toString(), "name" to com.example.project_1.audio.AudioFileDecoder.displayName(this, uri)))
+    }
+
     override fun onRequestPermissionsResult(code: Int, permissions: Array<String>, grants: IntArray) {
         super.onRequestPermissionsResult(code, permissions, grants)
         if (code != MICROPHONE_REQUEST && code != NOTIFICATION_REQUEST) return
@@ -206,5 +244,6 @@ class MainActivity : FlutterActivity() {
     private companion object {
         const val MICROPHONE_REQUEST = 1
         const val NOTIFICATION_REQUEST = 2
+        const val PICK_AUDIO_REQUEST = 3
     }
 }

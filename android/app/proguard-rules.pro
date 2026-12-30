@@ -1,7 +1,7 @@
 # Use Flutter's bundled rules so R8 can remove unused Play Store deferred components.
 
-# Keep ONNX Runtime
--keep class com.microsoft.onnxruntime.** { *; }
+# ONNX Runtime JNI looks up Java classes and members by name, including TensorInfo.
+-keep class ai.onnxruntime.** { *; }
 
 # Keep Sherpa ONNX
 -keep class com.k2fsa.sherpa.onnx.** { *; }

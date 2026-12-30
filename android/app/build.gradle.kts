@@ -1,8 +1,18 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+val dartDefines: Map<String, String> = (project.findProperty("dart-defines") as String?)
+    ?.split(',')
+    ?.mapNotNull { runCatching { String(Base64.getDecoder().decode(it)) }.getOrNull() }
+    ?.associate { it.substringBefore('=') to it.substringAfter('=', "") }
+    ?: emptyMap()
+val releaseFull = dartDefines["RELEASE_FULL"] == "true"
+val standaloneTalkAi = dartDefines["TALK_AI"] == "true" && !releaseFull
 
 android {
     namespace = "com.example.project_1"
@@ -50,8 +60,11 @@ android {
 
     buildTypes {
         release {
-            applicationIdSuffix = ".talkai"
-            manifestPlaceholders["appLabel"] = "Talk AI"
+            // flutter build apk --release --target-platform android-arm64 --dart-define=TALK_AI=true
+            if (standaloneTalkAi) {
+                applicationIdSuffix = ".talkai"
+                manifestPlaceholders["appLabel"] = "Talk AI"
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
@@ -70,6 +83,10 @@ android {
  * - bỏ models/separator_fp32.onnx và toàn bộ các file WAV trong demo khỏi gói, app chỉ dùng INT8;
  * - BuildConfig.RELEASE_LITE = true để app ẩn/chặn FP32 và các chức năng cần âm thanh mẫu.
  * Debug và profile giữ nguyên mọi ABI, model, demo và chức năng. File trong src/main/assets không bị đụng.
+ *
+ * Bản RELEASE đầy đủ (giống debug nhưng vẫn chỉ ARM64): thêm --dart-define=RELEASE_FULL=true, ví dụ
+ *   flutter build apk --release --target-platform android-arm64 --dart-define=RELEASE_FULL=true
+ * Flutter chuyển các dart-define sang Gradle (mã base64, cách nhau bằng dấu phẩy), nên một cờ đổi cả Kotlin lẫn Dart.
  */
 val releaseAbi = "arm64-v8a"
 val otherAbis = listOf("armeabi-v7a", "armeabi", "x86", "x86_64", "riscv64", "mips", "mips64")
@@ -78,16 +95,19 @@ val defaultIgnoredAssets = listOf("!.svn", "!.git", "!.ds_store", "!*.scc", ".*"
 
 androidComponents {
     onVariants { variant ->
-        val lite = variant.buildType == "release"
+        val release = variant.buildType == "release"
+        val lite = release && !releaseFull
         variant.buildConfigFields?.put(
             "RELEASE_LITE",
             com.android.build.api.variant.BuildConfigField("boolean", lite.toString(), "Release gọn: chỉ ARM64, chỉ INT8, không có demo"),
         )
-        if (lite) {
-            // Chỉ chọn bản ONNX cho ARM64. Quy tắc pickFirst chung có thể giữ cả ABI bị loại.
+        if (release) {
+            // Mọi bản release chỉ ARM64. Chỉ chọn bản ONNX cho ARM64. Quy tắc pickFirst chung có thể giữ cả ABI bị loại.
             variant.packaging.jniLibs.pickFirsts.set(setOf("lib/$releaseAbi/libonnxruntime.so"))
             variant.packaging.jniLibs.excludes.addAll(otherAbis.map { "lib/$it/**" })
             variant.externalNativeBuild?.abiFilters?.set(listOf(releaseAbi))
+        }
+        if (lite) {
             variant.androidResources.ignoreAssetsPatterns.addAll(defaultIgnoredAssets + listOf("separator_fp32.onnx", "<dir>demo"))
         }
     }

@@ -425,6 +425,16 @@ class _TakeSection extends StatelessWidget {
                   : 'Bắt đầu thu và tách giọng ${engine.selectedProfile!.name}',
             ),
           ),
+          if (developer) ...[
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: engine.enrolled && !engine.busy
+                  ? engine.runFile
+                  : null,
+              icon: const Icon(Icons.audio_file_outlined),
+              label: const Text('Chạy thử từ file âm thanh'),
+            ),
+          ],
           if (developer && !releaseLite) ...[
             const SizedBox(height: 20),
             const Text(

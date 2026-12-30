@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-import '../separation/voice_engine.dart' show voiceEvents;
+import '../separation/voice_engine.dart' show voiceEvents, pickAudioFile;
 import '../settings/app_settings.dart';
 
 double? _num(Object? v) => (v as num?)?.toDouble();
@@ -251,6 +251,9 @@ class EnrollController extends ChangeNotifier {
   int countdown = 0;
   String? error;
 
+  /// Thông báo không phải lỗi (ví dụ: tệp dài nên chỉ dùng phần đầu).
+  String? notice;
+
   /// Tệp bản nháp đang mở để nghe, theo bản (gốc / sau xử lý).
   String? rawPath;
   String? processedPath;
@@ -277,6 +280,8 @@ class EnrollController extends ChangeNotifier {
           }
         }
         _debugging = false;
+      case 'enrollNotice':
+        notice = e['message'] as String?;
       case 'enrollSaved':
         draft = null;
         saved = true;
@@ -313,6 +318,18 @@ class EnrollController extends ChangeNotifier {
       return;
     }
     await _call<void>('startEnroll', {'name': name, 'config': config.toMap()});
+  }
+
+  /// Đăng ký từ một file âm thanh chọn trên máy (không cần quyền micro). Hủy chọn thì không làm gì.
+  Future<void> startFromFile(String name) async {
+    final picked = await pickAudioFile();
+    if (_closed || picked == null) return;
+    notice = null;
+    await _call<void>('enrollFromFile', {
+      'name': name,
+      'uri': picked.uri,
+      'config': config.toMap(),
+    });
   }
 
   Future<void> cancel() => _call<void>('cancelEnroll');

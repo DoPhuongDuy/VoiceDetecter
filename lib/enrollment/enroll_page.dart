@@ -120,6 +120,8 @@ class _EnrollPageState extends State<EnrollPage> {
                   children: [
                     if (_controller.error case final message?)
                       EnrollNote(message, QualityLevel.bad),
+                    if (_controller.notice case final message?)
+                      EnrollNote(message, QualityLevel.warn),
                     if (live)
                       _Live(
                         _controller,
@@ -173,20 +175,45 @@ class _EnrollPageState extends State<EnrollPage> {
       'Sau khi bấm bắt đầu, bạn có 3 giây chuẩn bị rồi nói liên tục '
       '${widget.settings.recordSeconds} giây.',
     ),
+    const SizedBox(height: 4),
+    const Text(
+      'Hoặc chọn một file âm thanh có sẵn trên máy: chỉ một người nói, app dùng tối đa 30 giây đầu.',
+    ),
     const SizedBox(height: 16),
   ];
 
+  /// Thu bằng micro, hoặc chọn một file âm thanh trên máy để đăng ký.
   Widget _startButton(String label) => Padding(
     padding: const EdgeInsets.only(top: 16),
-    child: FilledButton.icon(
-      icon: const Icon(Icons.mic),
-      label: Text(label),
-      onPressed: _engine.busy
-          ? null
-          : () {
-              FocusScope.of(context).unfocus();
-              _controller.start(_name.text);
-            },
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        FilledButton.icon(
+          icon: const Icon(Icons.mic),
+          label: Text(label),
+          onPressed: _engine.busy
+              ? null
+              : () {
+                  FocusScope.of(context).unfocus();
+                  _controller.start(_name.text);
+                },
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          icon: const Icon(Icons.audio_file_outlined),
+          label: Text(
+            _controller.draft == null
+                ? 'Chọn file âm thanh trên máy'
+                : 'Chọn file khác',
+          ),
+          onPressed: _engine.busy
+              ? null
+              : () {
+                  FocusScope.of(context).unfocus();
+                  _controller.startFromFile(_name.text);
+                },
+        ),
+      ],
     ),
   );
 

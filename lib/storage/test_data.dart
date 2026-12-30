@@ -114,6 +114,7 @@ class SavedSession {
     'demo-male' => 'Mẫu dựng sẵn, tách giọng nam',
     'demo-female' => 'Mẫu dựng sẵn, tách giọng nữ',
     'replay' => 'Chạy lại',
+    'file' => 'Chạy từ file',
     _ => source,
   };
 }

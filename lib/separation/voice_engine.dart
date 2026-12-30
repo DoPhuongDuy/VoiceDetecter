@@ -21,6 +21,17 @@ final Stream<Object?> voiceEvents = const EventChannel('voice_extractor/events')
 
 enum SeparatorModel { int8, fp32 }
 
+/// Mở trình chọn file âm thanh của Android. Trả về null nếu người dùng hủy.
+Future<({String uri, String name})?> pickAudioFile() async {
+  final m = await const MethodChannel('voice_extractor')
+      .invokeMapMethod<String, Object?>('pickAudio');
+  if (m == null) return null;
+  return (
+    uri: m['uri']! as String,
+    name: m['name'] as String? ?? 'tệp âm thanh',
+  );
+}
+
 class SeparationResult {
   SeparationResult.fromMap(Map<Object?, Object?> m)
     : seconds = _d(m['seconds'])!,
@@ -438,6 +449,15 @@ class VoiceEngine extends ChangeNotifier {
   }
 
   Future<void> forgetVoice() => _call('forgetVoice');
+
+  /// Chạy thử tách giọng trên một file âm thanh chọn từ máy (chế độ nhà phát triển).
+  Future<void> runFile() async {
+    final picked = await pickAudioFile();
+    if (picked == null) return;
+    _markStopped();
+    warning = null;
+    await _call('runFile', {'uri': picked.uri, 'model': model.name});
+  }
 
   Future<void> startTake() {
     warning = null;
