@@ -93,6 +93,7 @@ class MainActivity : FlutterActivity() {
                 call.argument<Int>("encoder") ?: AppDefaults.ENCODER_THREADS,
             )
             "resetModelThreads" -> voice.resetModelThreads()
+            "setSegmentProbe" -> voice.setSegmentProbe(call.argument<Boolean>("on") ?: false)
             "setDeveloper" -> voice.setDeveloper(call.argument<Boolean>("on") ?: true)
             "setEnrollConfig" -> voice.saveEnrollConfig(EnrollConfig.fromMap(call.argument<Map<*, *>>("config")))
             "openEnrollment" -> voice.openEnrollment(call.argument<String>("id")!!)
@@ -111,6 +112,13 @@ class MainActivity : FlutterActivity() {
             "renameSession" -> voice.renameSession(call.argument<String>("id")!!, call.argument<String>("name") ?: "")
             "deleteSession" -> voice.deleteSession(call.argument<String>("id")!!)
             "filters" -> return result.success(voice.filterSettings().toMap())
+            "inputGain" -> return result.success(voice.inputGainSettings().toMap())
+            "setInputGain" -> voice.setInputGain(
+                call.argument<Boolean>("on") ?: false,
+                call.argument<Int>("db") ?: AppDefaults.INPUT_GAIN_DB,
+                call.argument<Boolean>("limiter") ?: false,
+                call.argument<Boolean>("restore") ?: AppDefaults.INPUT_GAIN_RESTORE,
+            )
             "setFilters" -> voice.setFilters(call.argument<Boolean>("highPass") ?: false, call.argument<Boolean>("rnnoise") ?: false)
             "learningSnapshot" -> return result.success(voice.learningSnapshot())
             "learningAddWord" -> return voice.learningAddWord(call.argument<String>("word")!!, call.argument<String>("sentence") ?: "") { r, e ->
@@ -127,7 +135,7 @@ class MainActivity : FlutterActivity() {
             "learningSetSettings" -> voice.learningSetSettings(call.argument<Int>("wordsPerReply") ?: AppDefaults.WORDS_PER_REPLY, call.argument<Int>("usesToLearn") ?: AppDefaults.USES_TO_LEARN)
             "leakGate" -> return result.success(voice.leakGateEnabled())
             "setLeakGate" -> voice.setLeakGate(call.argument<Boolean>("on") ?: true)
-            "playClip" -> return result.success(voice.playClip(call.argument<Int>("from") ?: 0, call.argument<Int>("to") ?: 0))
+            "playClip" -> return result.success(voice.playClip(call.argument<Int>("from") ?: 0, call.argument<Int>("to") ?: 0, call.argument<Boolean>("original") ?: false))
             "segmentWords" -> return result.success(com.example.project_1.learning.WordSegmenter.split(call.argument<String>("text") ?: ""))
             "speakText" -> voice.speakText(call.argument<String>("text")!!, call.argument<String>("language") ?: "en")
             "audioFiles" -> return result.success(voice.audioFileList())

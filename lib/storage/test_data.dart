@@ -43,6 +43,50 @@ class VoiceProfile {
   String get title => '$name · $label';
 }
 
+/// Khuếch đại trước REAL-TSE và limiter đã dùng trong một lần tách (khóa "inputGain" trong meta).
+/// Phiên cũ không có khóa này thì [tryParse] trả null: coi như không khuếch đại, không limiter.
+class InputGainInfo {
+  InputGainInfo.fromMap(Map<Object?, Object?> m)
+    : on = m['on'] as bool? ?? false,
+      db = (m['db'] as num? ?? 0).toInt(),
+      limiter = m['limiter'] as bool? ?? false,
+      restore = m['restore'] as bool? ?? true,
+      appliedDb = (m['appliedDb'] as num?)?.toInt(),
+      limitedPercent = _num(m['limitedPercent']),
+      maxReductionDb = _num(m['maxReductionDb']);
+
+  static InputGainInfo? tryParse(Object? v) =>
+      v is Map ? InputGainInfo.fromMap(v.cast<Object?, Object?>()) : null;
+
+  final bool on;
+  final int db;
+  final bool limiter;
+
+  /// Có chia lại mức sau REAL-TSE không. Phiên ghi trước khi có ô này luôn chia lại (true).
+  final bool restore;
+
+  /// Mức thật sự dùng (0 khi tắt khuếch đại); null với phiên chỉ lưu cấu hình.
+  final int? appliedDb;
+  final double? limitedPercent;
+  final double? maxReductionDb;
+
+  String get gainLabel => !on
+      ? 'Khuếch đại: tắt'
+      : 'Khuếch đại: +$db dB, ${restore ? 'đã trả về mức gốc sau tách' : 'giữ mức đã khuếch đại'}';
+
+  String get limiterLabel {
+    if (!limiter) return 'Limiter: tắt';
+    final p = limitedPercent, r = maxReductionDb;
+    if (p == null || r == null) return 'Limiter: bật';
+    if (p == 0) return 'Limiter: bật, không phải giảm lần nào';
+    return 'Limiter: bật, giảm tối đa ${r.toStringAsFixed(1)} dB ở ${p.toStringAsFixed(1)}% mẫu';
+  }
+
+  /// Nhãn ngắn cho danh sách phiên.
+  String get shortLabel =>
+      [if (on) '+$db dB', if (limiter) 'limiter'].join(' + ');
+}
+
 /// Kết quả tách giống một mẫu giọng tới đâu.
 class SpeakerMatch {
   SpeakerMatch.fromMap(Map<Object?, Object?> m)
@@ -75,6 +119,7 @@ class SavedSession {
       mismatch = m['mismatch'] as bool? ?? false,
       highPass = m['highPass'] as bool? ?? false,
       rnnoise = m['rnnoise'] as bool? ?? false,
+      inputGain = InputGainInfo.tryParse(m['inputGain']),
       name = m['name'] as String?,
       answer = m['answer'] as String?;
 
@@ -98,6 +143,9 @@ class SavedSession {
   final bool highPass;
   final bool rnnoise;
 
+  /// Khuếch đại / limiter trước REAL-TSE; null với phiên cũ.
+  final InputGainInfo? inputGain;
+
   /// Tên người dùng tự đặt; null thì hiện theo ngày giờ và người.
   final String? name;
 
@@ -106,8 +154,11 @@ class SavedSession {
 
   bool get hasAnswer => answer != null;
 
-  String get filtersLabel =>
-      [if (highPass) 'thông cao', if (rnnoise) 'RNNoise'].join(' + ');
+  String get filtersLabel => [
+    if (highPass) 'thông cao',
+    if (inputGain?.shortLabel case final g? when g.isNotEmpty) g,
+    if (rnnoise) 'RNNoise',
+  ].join(' + ');
 
   String get sourceLabel => switch (source) {
     'mic' => 'Thu bằng micro',

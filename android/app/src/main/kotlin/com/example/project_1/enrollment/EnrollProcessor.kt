@@ -3,9 +3,10 @@ package com.example.project_1.enrollment
 import com.example.project_1.conversation.SileroVad
 import com.example.project_1.separation.AudioMath
 import com.example.project_1.separation.HighPass
+import com.example.project_1.separation.InputGain
 
 /**
- * Kết quả xử lý một bản thu. [filtered] là âm thanh sau thông cao / RNNoise, CHƯA cắt im lặng
+ * Kết quả xử lý một bản thu. [filtered] là âm thanh sau thông cao / khuếch đại / RNNoise, CHƯA cắt im lặng
  * (để ước lượng SNR); [output] là phần đưa vào ECAPA. Không bật bước nào thì cả hai chính là bản gốc.
  */
 class Processed(val filtered: FloatArray, val output: FloatArray, val stepMs: Map<String, Double>)
@@ -23,6 +24,10 @@ class EnrollProcessor(
             return run(x).also { ms[name] = (System.nanoTime() - started) / 1e6 }
         }
         var x = step("highPass", config.highPass, raw) { HighPass().process(it) }
+        // Khuếch đại cố định và/hoặc limiter (giống Tách giọng), không bù lại sau vì mẫu đăng ký không qua REAL-TSE.
+        x = step(if (config.gainDb > 0) "gain" else "limiter", config.gainDb > 0 || config.limiter, x) {
+            InputGain(config.gainDb, config.limiter).process(it)
+        }
         x = step("rnnoise", config.rnnoise, x, denoise)
         val filtered = x
         x = step("vad", config.vad, x) { keepSpeech(it, vad(it)) }

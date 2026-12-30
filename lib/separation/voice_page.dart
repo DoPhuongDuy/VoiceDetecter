@@ -8,6 +8,7 @@ import '../settings/settings_page.dart';
 import '../storage/score_view.dart';
 import '../storage/test_data.dart';
 import '../storage/transcript_compare.dart';
+import 'segment_probe.dart';
 import 'voice_engine.dart';
 
 class VoicePage extends StatefulWidget {
@@ -591,6 +592,8 @@ class _ResultSection extends StatelessWidget {
               '${_db(sdrBefore)} → ${_db(sdrAfter)}',
             ),
           _UtteranceList(engine, result),
+          if (result.segmentProbe != null || result.segmentProbePending)
+            SegmentProbeTable(engine: engine, result: result),
           _AnswerBlock(engine, result),
           _Metric(
             'Tốc độ xử lý',
@@ -602,6 +605,8 @@ class _ResultSection extends StatelessWidget {
             'Bộ lọc',
             [
               result.highPass ? 'Thông cao 80 Hz: bật' : 'Thông cao 80 Hz: tắt',
+              result.inputGain?.gainLabel ?? 'Khuếch đại: không ghi',
+              result.inputGain?.limiterLabel ?? 'Limiter: không ghi',
               result.leakGate ? 'Lọc tiếng lọt: bật' : 'Lọc tiếng lọt: tắt',
               if (result.rnnoise)
                 'RNNoise: bật${result.denoiseRtf == null ? '' : ', tốn ${(result.denoiseRtf! * 100).toStringAsFixed(1)}% thời gian thực'}'

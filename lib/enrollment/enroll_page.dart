@@ -455,6 +455,8 @@ class _Timing extends StatelessWidget {
   Widget build(BuildContext context) {
     const names = {
       'highPass': 'thông cao',
+      'gain': 'khuếch đại',
+      'limiter': 'limiter',
       'rnnoise': 'RNNoise',
       'vad': 'VAD',
       'rmsGate': 'RMS Gate',

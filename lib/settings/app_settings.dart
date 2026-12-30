@@ -9,11 +9,11 @@ import '../enrollment/enroll.dart';
 /// Ẩn lựa chọn FP32 và mọi nút cần âm thanh mẫu. Debug và profile vẫn hiện đủ.
 /// Phía Kotlin dùng BuildConfig.RELEASE_LITE, đặt trong android/app/build.gradle.kts.
 /// Build với --dart-define=RELEASE_FULL=true thì release đầy đủ như debug (vẫn chỉ ARM64).
-const bool releaseLite =
-    kReleaseMode && !bool.fromEnvironment('RELEASE_FULL');
+const bool releaseLite = kReleaseMode && !bool.fromEnvironment('RELEASE_FULL');
 
-const String appTitle =
-    releaseLite && bool.fromEnvironment('TALK_AI') ? 'Talk AI' : 'Tách giọng';
+const String appTitle = releaseLite && bool.fromEnvironment('TALK_AI')
+    ? 'Talk AI'
+    : 'Tách giọng';
 
 /// Cài đặt dùng chung nhiều màn hình, lưu trên máy (phía Kotlin).
 class AppSettings extends ChangeNotifier {
@@ -43,6 +43,9 @@ class AppSettings extends ChangeNotifier {
   int defaultEncoderThreads = 2;
   int cores = 1;
 
+  /// Debug ECAPA theo đoạn ở tab Tách giọng; chỉ chạy khi bật cả chế độ nhà phát triển.
+  bool segmentProbe = false;
+
   Future<void> _load() async {
     final m = await _channel.invokeMapMethod<Object?, Object?>('appSettings');
     if (_closed) return;
@@ -55,6 +58,7 @@ class AppSettings extends ChangeNotifier {
         .toInt();
     enrollConfig = EnrollConfig.fromMap(m?['enroll'] as Map<Object?, Object?>?);
     _applyThreads(m, d);
+    segmentProbe = m?['segmentProbe'] as bool? ?? false;
     notifyListeners();
   }
 
@@ -78,9 +82,11 @@ class AppSettings extends ChangeNotifier {
     await _channel.invokeMethod<void>('setDeveloper', {'on': value});
   }
 
-  Future<void> setEnrollConfig(EnrollConfig value) async {
+  /// [save] = false khi đang kéo thanh trượt: chỉ đổi số trên màn hình, thả tay mới lưu.
+  Future<void> setEnrollConfig(EnrollConfig value, {bool save = true}) async {
     enrollConfig = value;
     notifyListeners();
+    if (!save) return;
     await _channel.invokeMethod<void>('setEnrollConfig', {
       'config': value.toMap(),
     });
@@ -110,6 +116,12 @@ class AppSettings extends ChangeNotifier {
         'encoder': encoderThreads,
       });
     }
+  }
+
+  Future<void> setSegmentProbe(bool value) async {
+    segmentProbe = value;
+    notifyListeners();
+    await _channel.invokeMethod<void>('setSegmentProbe', {'on': value});
   }
 
   Future<void> resetModelThreads() async {

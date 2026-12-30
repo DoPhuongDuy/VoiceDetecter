@@ -15,29 +15,43 @@ class EnrollConfig {
     this.rnnoise = false,
     this.vad = false,
     this.rmsGate = true,
+    this.gainDb = 0,
+    this.limiter = false,
   });
 
   EnrollConfig.fromMap(Map<Object?, Object?>? m)
     : highPass = m?['highPass'] as bool? ?? false,
       rnnoise = m?['rnnoise'] as bool? ?? false,
       vad = m?['vad'] as bool? ?? false,
-      rmsGate = m?['rmsGate'] as bool? ?? true;
+      rmsGate = m?['rmsGate'] as bool? ?? true,
+      gainDb = (m?['gainDb'] as num? ?? 0).toInt(),
+      limiter = m?['limiter'] as bool? ?? false;
 
   final bool highPass;
   final bool rnnoise;
   final bool vad;
   final bool rmsGate;
 
+  /// Khuếch đại sau thông cao, trước RNNoise: 0 (tắt) đến 40 dB, mỗi nấc 1 dB.
+  final int gainDb;
+
+  /// Limiter chống vỡ tiếng như bên Tách giọng; dùng được cả khi tắt khuếch đại.
+  final bool limiter;
+
   EnrollConfig copyWith({
     bool? highPass,
     bool? rnnoise,
     bool? vad,
     bool? rmsGate,
+    int? gainDb,
+    bool? limiter,
   }) => EnrollConfig(
     highPass: highPass ?? this.highPass,
     rnnoise: rnnoise ?? this.rnnoise,
     vad: vad ?? this.vad,
     rmsGate: rmsGate ?? this.rmsGate,
+    gainDb: gainDb ?? this.gainDb,
+    limiter: limiter ?? this.limiter,
   );
 
   Map<String, Object?> toMap() => {
@@ -45,13 +59,18 @@ class EnrollConfig {
     'rnnoise': rnnoise,
     'vad': vad,
     'rmsGate': rmsGate,
+    'gainDb': gainDb,
+    'limiter': limiter,
   };
 
-  bool get anyOn => highPass || rnnoise || vad || rmsGate;
+  bool get anyOn =>
+      highPass || rnnoise || vad || rmsGate || gainDb > 0 || limiter;
 
   String get label => anyOn
       ? [
           if (highPass) 'thông cao 80 Hz',
+          if (gainDb > 0) 'khuếch đại +$gainDb dB',
+          if (limiter) 'limiter',
           if (rnnoise) 'RNNoise',
           if (vad) 'Silero VAD',
           if (rmsGate) 'RMS Gate',
@@ -63,7 +82,8 @@ class EnrollConfig {
       other is EnrollConfig && mapEquals(other.toMap(), toMap());
 
   @override
-  int get hashCode => Object.hash(highPass, rnnoise, vad, rmsGate);
+  int get hashCode =>
+      Object.hash(highPass, rnnoise, vad, rmsGate, gainDb, limiter);
 }
 
 /// Mức đánh giá do Kotlin tính (ngưỡng nằm ở EnrollLimits).

@@ -159,6 +159,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         "separatorThreads" to modelThreads().separator,
         "encoderThreads" to modelThreads().encoder,
         "cores" to cores,
+        "segmentProbe" to segmentProbeEnabled(),
         "defaults" to AppDefaults.toMap(),
     )
 
@@ -188,11 +189,16 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
 
     fun developerMode() = appPrefs.getBoolean("developer", AppDefaults.DEVELOPER)
 
+    /** Debug ECAPA theo đoạn: chỉ chạy khi cả chế độ nhà phát triển và ô này cùng bật. */
+    fun segmentProbeEnabled() = appPrefs.getBoolean(SEGMENT_PROBE, AppDefaults.SEGMENT_PROBE)
+
+    fun setSegmentProbe(on: Boolean) = appPrefs.edit().putBoolean(SEGMENT_PROBE, on).apply()
+
     fun setDeveloper(on: Boolean) = appPrefs.edit().putBoolean("developer", on).apply()
 
     fun saveEnrollConfig(c: EnrollConfig) = enrollPrefs.edit()
         .putBoolean("highPass", c.highPass).putBoolean("rnnoise", c.rnnoise)
-        .putBoolean("vad", c.vad).putBoolean("rmsGate", c.rmsGate).apply()
+        .putBoolean("vad", c.vad).putBoolean("rmsGate", c.rmsGate).putInt("gainDb", c.gainDb).putBoolean("limiter", c.limiter).apply()
 
     /** Đếm ngược đủ 3 giây rồi mới mở micro. Gọi trên luồng giao diện. */
     fun startEnroll(name: String?, config: EnrollConfig) {
@@ -608,6 +614,10 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         val filters = filterSettings()
         val highPass = if (filters.highPass) HighPass() else null
         val denoiser = if (filters.rnnoise) RnNoise() else null
+        // Khuếch đại / limiter sau thông cao, trước REAL-TSE; bản gốc (input) giữ nguyên để lưu và chấm.
+        val gainSettings = inputGainSettings()
+        val gain = gainSettings.create()
+        if (gain != null) Log.i(TAG, "Tách âm: khuếch đại ${gain.gainDb} dB, limiter=${gain.limiter}")
         var filterNanos = 0L
         val input = Samples()
         val output = Samples()
@@ -620,7 +630,14 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
                 val block = blocks.take()
                 val started = System.nanoTime()
                 // Thông cao trước REAL-TSE; RNNoise sau REAL-TSE để dọn tiếng ồn còn sót.
-                val separatedRaw = if (block === END) separator.finish() else separator.push(highPass?.process(block) ?: block)
+                val separatedOut = if (block === END) {
+                    separator.finish()
+                } else {
+                    val filtered = highPass?.process(block) ?: block
+                    separator.push(gain?.process(filtered) ?: filtered)
+                }
+                // Bù đúng hệ số khuếch đại cố định để năng lượng sau tách cùng thang với bản gốc.
+                val separatedRaw = gain?.compensate(separatedOut) ?: separatedOut
                 val separatedAt = System.nanoTime()
                 busyNanos += separatedAt - started
                 val voice = when {
@@ -685,7 +702,8 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         // Tắt thì bỏ hẳn, không nạp STT; phiên vẫn lưu đủ âm thanh, chạy lại phiên khi bật để có phân tích.
         val analyze = developerMode()
         val utterances = if (!analyze) null else try {
-            analyzeUtterances(mix, voice, embedding, filters, gateOn)
+            // LeakGate so năng lượng sau/trước REAL-TSE: luôn đưa bản đã tách về thang bản gốc để không lệch.
+            analyzeUtterances(mix, gain?.toOriginalScale(voice) ?: voice, embedding, filters, gateOn)
         } catch (e: Exception) {
             Log.w(TAG, "Không phân tích được từng câu: ${e.message}")
             emptyList()
@@ -703,6 +721,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             "rtf" to busyNanos / 1e9 / max(seconds, 0.001),
             "denoiseRtf" to if (denoiser == null) null else filterNanos / 1e9 / max(seconds, 0.001),
             "highPass" to filters.highPass,
+            "inputGain" to gainSettings.toMap() + mapOf("appliedDb" to gainSettings.effectiveDb) + (gain?.stats() ?: emptyMap()),
             "rnnoise" to filters.rnnoise,
             "latencyMs" to StreamingSeparator.LATENCY_MS,
             "liveDelayMs" to delays.sorted().getOrNull(delays.size * 95 / 100),
@@ -730,14 +749,38 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             null
         }
         Log.i(TAG, result.toString())
+        val probe = developerMode() && segmentProbeEnabled()
         emit(
             result + mapOf(
                 "sessionId" to sessionId,
                 "originalWave" to AudioMath.envelope(mix, WAVE_POINTS),
                 "separatedWave" to AudioMath.envelope(voice, WAVE_POINTS),
+                "segmentProbePending" to probe,
             ),
         )
+        // Hiện kết quả trước rồi mới phân tích, vẫn trên luồng xử lý (trạng thái vẫn là đang xử lý tới khi xong).
+        if (probe) probeSegments(sessionId, mix, voice, profile, candidates.filter { it.id != profile.id })
         setState(State.IDLE)
+    }
+
+    /**
+     * Debug ECAPA theo đoạn (chỉ khi bật Developer và ô Debug ECAPA theo đoạn): chạy sau khi tách, chỉ đọc âm thanh,
+     * lưu số liệu vào meta.json của phiên rồi gửi cho giao diện. Lỗi ở đây không làm mất phiên hay kết quả.
+     */
+    private fun probeSegments(sessionId: String?, mix: FloatArray, voice: FloatArray, profile: VoiceProfile, others: List<VoiceProfile>) {
+        val map = try {
+            val report = SegmentProbe(encoder::embed).run(mix, voice, profile, others)
+            Log.i(TAG, "Debug ECAPA theo đoạn: ${report.segments.size} đoạn, %.0f ms, embed ${report.embedCalls} lần, dùng lại ${report.embedReused}".format(report.elapsedMs))
+            report.toMap()
+        } catch (e: Exception) {
+            Log.w(TAG, "Debug ECAPA theo đoạn lỗi: ${e.message}")
+            mapOf("version" to SegmentProbe.VERSION, "error" to (e.message ?: e.javaClass.simpleName), "segments" to emptyList<Any>())
+        }
+        if (sessionId != null) {
+            runCatching { sessions.setExtra(sessionId, "segmentProbe", org.json.JSONObject(map)) }
+                .onFailure { Log.w(TAG, "Không ghi được Debug ECAPA vào phiên: ${it.message}") }
+        }
+        emit(mapOf("type" to "segmentProbe", "sessionId" to sessionId, "data" to map))
     }
 
     // ---- Phân tích từng câu (giống chuỗi của Trò chuyện) ----
@@ -823,11 +866,11 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
     }
 
     /** Nghe riêng một câu của bản đã tách đang mở; trả về đường dẫn tệp tạm để giao diện biết đang phát gì. */
-    fun playClip(from: Int, to: Int): String {
-        val voice = separated
-        check(voice.isNotEmpty()) { "Chưa có bản đã tách" }
+    fun playClip(from: Int, to: Int, original: Boolean = false): String {
+        val voice = if (original) this.original else separated
+        check(voice.isNotEmpty()) { if (original) "Chưa có bản gốc" else "Chưa có bản đã tách" }
         val clip = voice.copyOfRange(from.coerceIn(0, voice.size), to.coerceIn(0, voice.size))
-        val file = File(context.cacheDir, "clip_${from}_$to.wav")
+        val file = File(context.cacheDir, "clip_${if (original) "o_" else ""}${from}_$to.wav")
         writeWav(file, clip)
         player.stop()
         filePlayer.play(file)
@@ -854,6 +897,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
             "answer" to m.optString("answer").takeIf { it.isNotBlank() && it != "null" },
             "highPass" to m.optBoolean("highPass"),
             "rnnoise" to m.optBoolean("rnnoise"),
+            "inputGain" to m.optJSONObject("inputGain")?.let { jsonToMap(it) },
         )
     }
 
@@ -904,6 +948,21 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         highPass = audioPrefs.getBoolean("highPass", AppDefaults.HIGH_PASS),
         rnnoise = audioPrefs.getBoolean("rnnoise", AppDefaults.RNNOISE),
     )
+
+    /** Khuếch đại trước REAL-TSE và limiter của tab Tách giọng (không dùng cho đăng ký, Trò chuyện). */
+    fun inputGainSettings() = InputGainSettings(
+        audioPrefs.getBoolean("inputGain", AppDefaults.INPUT_GAIN),
+        audioPrefs.getInt("inputGainDb", AppDefaults.INPUT_GAIN_DB),
+        audioPrefs.getBoolean("limiter", AppDefaults.LIMITER),
+        audioPrefs.getBoolean("inputGainRestore", AppDefaults.INPUT_GAIN_RESTORE),
+    )
+
+    fun setInputGain(on: Boolean, db: Int, limiter: Boolean, restore: Boolean) {
+        val s = InputGainSettings(on, InputGainSettings.snap(db), limiter, restore)
+        audioPrefs.edit().putBoolean("inputGain", s.gainOn).putInt("inputGainDb", s.gainDb).putBoolean("limiter", s.limiter)
+            .putBoolean("inputGainRestore", s.restore).apply()
+        Log.i(TAG, "Khuếch đại trước REAL-TSE: ${s.toMap()}")
+    }
 
     fun setFilters(highPass: Boolean, rnnoise: Boolean) {
         audioPrefs.edit().putBoolean("highPass", highPass).putBoolean("rnnoise", rnnoise).apply()
@@ -1731,6 +1790,7 @@ class VoiceEngine(private val context: Context, private val emit: (Map<String, A
         const val SPEECH_RATE = "speech_rate"
         const val RECORD_SECONDS = "recordSeconds"
         const val SEPARATOR_THREADS = "separatorThreads"
+        const val SEGMENT_PROBE = "segmentProbe"
         const val ENCODER_THREADS = "encoderThreads"
         val END = FloatArray(0)
     }

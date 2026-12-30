@@ -59,6 +59,15 @@ class SessionStore(root: File) {
         file.writeText(meta.toString(2))
     }
 
+    /** Ghi thêm một mục số liệu vào meta.json của phiên (ví dụ Debug ECAPA theo đoạn); âm thanh giữ nguyên. */
+    fun setExtra(id: String, key: String, value: JSONObject) {
+        val file = File(File(dir, id), SavedSession.META)
+        check(file.isFile) { "Không còn phiên $id" }
+        val meta = JSONObject(file.readText())
+        meta.put(key, value)
+        file.writeText(meta.toString(2))
+    }
+
     /** Đặt tên dễ nhớ cho phiên (lưu trong meta.json; thư mục và tệp giữ nguyên). Tên rỗng thì bỏ tên. */
     fun rename(id: String, name: String) {
         val folder = File(dir, id)

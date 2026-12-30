@@ -25,6 +25,12 @@ object AppDefaults {
     const val HIGH_PASS = true
     const val RNNOISE = true
     const val LEAK_GATE = true
+    /** Khuếch đại trước REAL-TSE (mức mặc định khi bật) và limiter chống vỡ tiếng; chỉ cho tab Tách giọng. */
+    const val INPUT_GAIN = false
+    const val INPUT_GAIN_DB = 6
+    const val LIMITER = false
+    /** Sau REAL-TSE có chia lại mức đã khuếch đại không (mặc định không, giữ mức đã khuếch đại). */
+    const val INPUT_GAIN_RESTORE = false
 
     /** Số luồng ONNX của REAL-TSE (tách giọng) và ECAPA (so giọng). VAD luôn 1, STT 2. */
     const val SEPARATOR_THREADS = 2
@@ -39,6 +45,9 @@ object AppDefaults {
 
     /** Chạy thử tách giọng từ file (chế độ nhà phát triển): chỉ lấy chừng này giây đầu, bằng giới hạn khi thu. */
     const val FILE_TEST_MAX_SECONDS = 60
+
+    /** Debug ECAPA theo đoạn ở tab Tách giọng (chỉ chạy khi bật cả Developer). */
+    const val SEGMENT_PROBE = false
 
     // ---- Trò chuyện ----
     const val GEMINI_MODEL = "gemini-3.5-flash-lite"

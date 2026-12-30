@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../storage/test_data.dart';
+import 'segment_probe.dart';
 
 enum EngineState {
   idle,
@@ -49,12 +50,15 @@ class SeparationResult {
       mismatch = m['mismatch'] as bool? ?? false,
       highPass = m['highPass'] as bool? ?? false,
       rnnoise = m['rnnoise'] as bool? ?? false,
+      inputGain = InputGainInfo.tryParse(m['inputGain']),
       denoiseRtf = _d(m['denoiseRtf']),
       leakGate = m['leakGate'] as bool? ?? false,
       answer = (m['answer'] as String?)?.trim().isEmpty ?? true
           ? null
           : (m['answer'] as String).trim(),
       utterancesSkipped = m['utterancesSkipped'] as bool? ?? false,
+      segmentProbe = ProbeReport.tryParse(m['segmentProbe']),
+      segmentProbePending = m['segmentProbePending'] as bool? ?? false,
       utterances = [
         for (final x in (m['utterances'] as List?) ?? const [])
           UtteranceCheck.fromMap(x as Map<Object?, Object?>),
@@ -105,6 +109,9 @@ class SeparationResult {
   final bool highPass;
   final bool rnnoise;
 
+  /// Khuếch đại / limiter trước REAL-TSE đã dùng; null với phiên cũ.
+  final InputGainInfo? inputGain;
+
   /// Thời gian RNNoise chạy chia cho thời lượng âm thanh; null khi không dùng.
   final double? denoiseRtf;
 
@@ -119,6 +126,12 @@ class SeparationResult {
 
   /// Phiên chạy lúc tắt chế độ nhà phát triển nên chưa phân tích từng câu.
   final bool utterancesSkipped;
+
+  /// Debug ECAPA theo đoạn; null với phiên cũ hoặc khi không bật.
+  ProbeReport? segmentProbe;
+
+  /// Đang chạy Debug ECAPA theo đoạn cho kết quả này (số liệu tới sau).
+  bool segmentProbePending;
   final List<double> originalWave;
   final List<double> separatedWave;
 }
@@ -197,6 +210,17 @@ class VoiceEngine extends ChangeNotifier {
   /// RNNoise sau REAL-TSE để dọn tiếng ồn còn sót.
   bool rnnoise = false;
 
+  /// Khuếch đại trước REAL-TSE (sau thông cao) và limiter chống vỡ tiếng; chỉ cho tab Tách giọng.
+  bool inputGain = false;
+  int inputGainDb = 6;
+  bool limiter = false;
+
+  /// Sau REAL-TSE chia lại mức đã khuếch đại (mặc định tắt).
+  bool gainRestore = false;
+
+  /// Khoảng khuếch đại trên thanh trượt (0–40 dB, mỗi nấc 1 dB), giống Kotlin InputGainSettings.
+  static const gainMaxDb = 40;
+
   /// Lọc tiếng người khác lọt qua tách giọng (dùng cho cả Trò chuyện).
   bool leakGate = true;
 
@@ -204,6 +228,8 @@ class VoiceEngine extends ChangeNotifier {
   List<String> get activeFeatures => [
     'Tách giọng ${model.name}',
     if (highPass) 'Lọc thông cao 80 Hz',
+    if (inputGain) 'Khuếch đại +$inputGainDb dB',
+    if (limiter) 'Limiter',
     if (rnnoise) 'RNNoise',
     if (leakGate) 'Lọc tiếng lọt',
     if (listenLive) 'Nghe trực tiếp',
@@ -233,6 +259,11 @@ class VoiceEngine extends ChangeNotifier {
     highPass = filters?['highPass'] as bool? ?? false;
     rnnoise = filters?['rnnoise'] as bool? ?? false;
     leakGate = await _channel.invokeMethod<bool>('leakGate') ?? true;
+    final gain = await _channel.invokeMapMethod<String, Object?>('inputGain');
+    inputGain = gain?['on'] as bool? ?? false;
+    inputGainDb = (gain?['db'] as num? ?? inputGainDb).toInt();
+    limiter = gain?['limiter'] as bool? ?? false;
+    gainRestore = gain?['restore'] as bool? ?? false;
     await refreshSessions();
     notifyListeners();
     await _call('prepare', {'model': model.name});
@@ -287,6 +318,12 @@ class VoiceEngine extends ChangeNotifier {
         unawaited(refreshSessions());
         listeningToSeparated = true;
         position = 0;
+      case 'segmentProbe':
+        final r = result;
+        if (r != null && r.sessionId == e['sessionId']) {
+          r.segmentProbe = ProbeReport.tryParse(e['data']);
+          r.segmentProbePending = false;
+        }
       case 'error':
         error = e['message'] as String?;
       case 'separationWarning':
@@ -393,6 +430,28 @@ class VoiceEngine extends ChangeNotifier {
   Future<void> openFile(String path) => _call('openFile', {'path': path});
 
   /// Bật/tắt bộ lọc; áp dụng từ lần tách hoặc trò chuyện kế tiếp.
+  /// Đổi khuếch đại / limiter. Kéo thanh trượt thì chỉ đổi số trên màn hình; [save] khi thả tay.
+  Future<void> setInputGain({
+    bool? on,
+    int? db,
+    bool? limiter,
+    bool? restore,
+    bool save = true,
+  }) async {
+    inputGain = on ?? inputGain;
+    inputGainDb = db ?? inputGainDb;
+    this.limiter = limiter ?? this.limiter;
+    gainRestore = restore ?? gainRestore;
+    notifyListeners();
+    if (!save) return;
+    await _call('setInputGain', {
+      'on': inputGain,
+      'db': inputGainDb,
+      'limiter': this.limiter,
+      'restore': gainRestore,
+    });
+  }
+
   Future<void> setFilters({bool? highPass, bool? rnnoise}) async {
     this.highPass = highPass ?? this.highPass;
     this.rnnoise = rnnoise ?? this.rnnoise;
@@ -407,6 +466,32 @@ class VoiceEngine extends ChangeNotifier {
     leakGate = value;
     notifyListeners();
     await _call('setLeakGate', {'on': value});
+  }
+
+  /// Đang phát đúng đoạn [from]–[to] của bản gốc ([original]) hay bản đã tách.
+  bool isPlayingClip(int from, int to, {bool original = false}) =>
+      clipPath != null &&
+      playingFile == clipPath &&
+      clipPath!.endsWith('clip_${original ? 'o_' : ''}${from}_$to.wav');
+
+  /// Nghe / dừng riêng một đoạn của bản gốc hoặc bản đã tách đang mở.
+  Future<void> toggleRange(int from, int to, {bool original = false}) async {
+    if (clipPath != null && playingFile == clipPath) {
+      final same = isPlayingClip(from, to, original: original);
+      await _call('stopFile');
+      if (same) return;
+    }
+    _markStopped();
+    try {
+      clipPath = await _channel.invokeMethod<String>('playClip', {
+        'from': from,
+        'to': to,
+        'original': original,
+      });
+    } on PlatformException catch (e) {
+      _setError(e.message ?? e.code);
+    }
+    notifyListeners();
   }
 
   /// Nghe / dừng riêng một câu của bản đã tách đang mở.

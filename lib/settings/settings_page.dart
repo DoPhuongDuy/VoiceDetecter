@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../conversation/conversation.dart';
@@ -69,6 +70,19 @@ class SettingsPage extends StatelessWidget {
                 const _Title(Icons.graphic_eq, 'Tách giọng'),
                 _SeparationSettings(engine, notes: settings.developer),
                 if (settings.developer) ...[
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    title: const Text('Debug ECAPA theo đoạn'),
+                    subtitle: const Text(
+                      'Sau khi tách, so giọng từng đoạn 2 giây trên bản gốc và bản đã tách. '
+                      'Chậm hơn, không đổi kết quả tách hay lọc tiếng lọt.',
+                    ),
+                    value: settings.segmentProbe,
+                    onChanged: engine.busy
+                        ? null
+                        : (v) => settings.setSegmentProbe(v ?? false),
+                  ),
                   const SizedBox(height: 16),
                   _EnrollSettings(settings, busy: engine.busy),
                   const SizedBox(height: 16),
@@ -170,6 +184,62 @@ class _SeparationSettings extends StatelessWidget {
         CheckboxListTile(
           contentPadding: EdgeInsets.zero,
           controlAffinity: ListTileControlAffinity.leading,
+          title: const Text('Khuếch đại trước REAL-TSE'),
+          subtitle: !notes
+              ? null
+              : const Text(
+                  'Tăng mức giọng sau lọc thông cao, trước khi tách. Bản gốc lưu nguyên. Chỉ dùng cho Tách giọng.',
+                ),
+          value: engine.inputGain,
+          onChanged: engine.busy
+              ? null
+              : (v) => engine.setInputGain(on: v ?? false),
+        ),
+        Row(
+          children: [
+            const SizedBox(width: 48),
+            const Expanded(child: Text('Mức khuếch đại')),
+            DbField(
+              label: 'Mức khuếch đại',
+              value: engine.inputGainDb,
+              enabled: !engine.busy && engine.inputGain,
+              onChanged: (v) => engine.setInputGain(db: v),
+            ),
+          ],
+        ),
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          controlAffinity: ListTileControlAffinity.leading,
+          title: const Text('Trả về mức gốc sau tách'),
+          subtitle: !notes
+              ? null
+              : const Text(
+                  'Chia lại đúng mức đã khuếch đại để bản đã tách to bằng bản gốc. '
+                  'Bỏ tích thì giữ mức đã khuếch đại.',
+                ),
+          value: engine.gainRestore,
+          onChanged: engine.busy || !engine.inputGain
+              ? null
+              : (v) => engine.setInputGain(restore: v ?? false),
+        ),
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          controlAffinity: ListTileControlAffinity.leading,
+          title: const Text('Limiter chống vỡ tiếng'),
+          subtitle: !notes
+              ? null
+              : const Text(
+                  'Giảm mức tức thì khi sắp vượt đỉnh rồi trả về từ từ, không cắt đỉnh. '
+                  'Dùng được cả khi tắt khuếch đại. Chỉ dùng cho Tách giọng.',
+                ),
+          value: engine.limiter,
+          onChanged: engine.busy
+              ? null
+              : (v) => engine.setInputGain(limiter: v ?? false),
+        ),
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          controlAffinity: ListTileControlAffinity.leading,
           title: const Text('RNNoise sau khi tách'),
           subtitle: !notes
               ? null
@@ -246,20 +316,40 @@ class _EnrollSettings extends StatelessWidget {
           c.highPass,
           (v) => c.copyWith(highPass: v),
         ),
+        Row(
+          children: [
+            const SizedBox(width: 48),
+            const Expanded(child: Text('2. Khuếch đại, 0 là tắt')),
+            DbField(
+              label: 'Khuếch đại mẫu',
+              value: c.gainDb,
+              enabled: !busy,
+              onChanged: (v) => settings.setEnrollConfig(
+                settings.enrollConfig.copyWith(gainDb: v),
+              ),
+            ),
+          ],
+        ),
         box(
-          '2. RNNoise',
+          '3. Limiter chống vỡ tiếng',
+          'Giảm mức tức thì khi sắp vượt đỉnh rồi trả về từ từ, không cắt đỉnh. Dùng được cả khi tắt khuếch đại.',
+          c.limiter,
+          (v) => c.copyWith(limiter: v),
+        ),
+        box(
+          '4. RNNoise',
           'Giảm tiếng ồn nền',
           c.rnnoise,
           (v) => c.copyWith(rnnoise: v),
         ),
         box(
-          '3. Silero VAD',
+          '5. Silero VAD',
           'Cắt đoạn không có lời',
           c.vad,
           (v) => c.copyWith(vad: v),
         ),
         box(
-          '4. RMS Gate',
+          '6. RMS Gate',
           'Cắt đoạn quá nhỏ',
           c.rmsGate,
           (v) => c.copyWith(rmsGate: v),
@@ -656,4 +746,84 @@ class _LearningSettingsState extends State<_LearningSettings> {
       ],
     );
   }
+}
+
+/// Ô nhập mức khuếch đại 0–40 dB. Nhập số là lưu ngay (quá 40 thì lấy 40); rời ô thì hiện lại giá trị đã lưu.
+class DbField extends StatefulWidget {
+  const DbField({
+    required this.label,
+    required this.value,
+    required this.enabled,
+    required this.onChanged,
+    super.key,
+  });
+
+  final String label;
+  final int value;
+  final bool enabled;
+  final ValueChanged<int> onChanged;
+
+  @override
+  State<DbField> createState() => _DbFieldState();
+}
+
+class _DbFieldState extends State<DbField> {
+  late final _text = TextEditingController(text: '${widget.value}');
+  final _focus = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    _focus.addListener(() {
+      if (!_focus.hasFocus) _show();
+    });
+  }
+
+  @override
+  void didUpdateWidget(DbField old) {
+    super.didUpdateWidget(old);
+    if (!_focus.hasFocus) _show();
+  }
+
+  void _show() {
+    final t = '${widget.value}';
+    if (_text.text != t) _text.text = t;
+  }
+
+  @override
+  void dispose() {
+    _text.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: 112,
+    child: Semantics(
+      label: widget.label,
+      child: TextField(
+        controller: _text,
+        focusNode: _focus,
+        enabled: widget.enabled,
+        keyboardType: TextInputType.number,
+        textAlign: TextAlign.end,
+        inputFormatters: [
+          FilteringTextInputFormatter.digitsOnly,
+          LengthLimitingTextInputFormatter(2),
+        ],
+        decoration: const InputDecoration(
+          isDense: true,
+          suffixText: 'dB',
+          hintText: '0–40',
+          border: OutlineInputBorder(),
+        ),
+        onChanged: (t) {
+          final v = int.tryParse(t);
+          if (v != null) widget.onChanged(v.clamp(0, VoiceEngine.gainMaxDb));
+        },
+        onSubmitted: (_) => _show(),
+      ),
+    ),
+  );
 }
